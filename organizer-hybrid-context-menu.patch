@@ -197,6 +197,29 @@ index 43154b4..a3d29ea 100644
  target_include_directories(lume-organizer-session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
  target_compile_definitions(lume-organizer-session PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
  target_link_libraries(lume-organizer-session PUBLIC lume-organizer-view lume-widget-window lume-platform-windows PRIVATE shell32 ole32 uuid)
+diff --git a/native-rebuild/platform/windows/minimize_animation/build-minimize-hosts.ps1 b/native-rebuild/platform/windows/minimize_animation/build-minimize-hosts.ps1
+index 98df36c..a3b1f88 100644
+--- a/native-rebuild/platform/windows/minimize_animation/build-minimize-hosts.ps1
++++ b/native-rebuild/platform/windows/minimize_animation/build-minimize-hosts.ps1
+@@ -24,8 +24,16 @@ foreach ($bits in $bitsList) {
+     $machine = if ($bits -eq '32') { 'x86' } else { 'x64' }
+     $testing = if ($IncludeVerification) { 'ON' } else { 'OFF' }
+     $targets = if ($IncludeVerification) { 'LumeMinimizeHost lume-minimize-animation-runtime-test' } else { 'LumeMinimizeHost' }
+-    $command = '""{0}" {1} >nul && set "VSLANG=1033" && cmake -S "{2}" -B "{3}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING={4} && cmake --build "{3}" --target {5} --parallel 2"' -f $vcvars,$machine,$source,$build,$testing,$targets
+-    & $env:COMSPEC /d /s /c $command *> $buildLog
++    $cmdFile = Join-Path $output "minimize-host-build-$bits.cmd"
++    $cmdLines = @(
++        '@echo off',
++        ('call "{0}" {1} >nul || exit /b 1' -f $vcvars, $machine),
++        'set "VSLANG=1033"',
++        ('cmake -S "{0}" -B "{1}" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl -DBUILD_TESTING={2} || exit /b 1' -f $source, $build, $testing),
++        ('cmake --build "{0}" --target {1} --parallel 2 || exit /b 1' -f $build, $targets)
++    )
++    Set-Content -LiteralPath $cmdFile -Value $cmdLines -Encoding ASCII
++    & $env:COMSPEC /d /c $cmdFile *> $buildLog
+     if ($LASTEXITCODE -ne 0) {
+         Get-Content -LiteralPath $buildLog -Tail 50
+         throw "Minimize animation $bits-bit build failed. Full log: $buildLog"
 diff --git a/native-rebuild/platform/windows/organizer/organizer_shell_menu.cpp b/native-rebuild/platform/windows/organizer/organizer_shell_menu.cpp
 new file mode 100644
 index 0000000..f19633f
