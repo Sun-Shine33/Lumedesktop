@@ -1,5 +1,5 @@
 diff --git a/native-rebuild/apps/shell/organizer_session.cpp b/native-rebuild/apps/shell/organizer_session.cpp
-index 1b4de5a..2ac3d44 100644
+index 1b4de5a..26d499a 100644
 --- a/native-rebuild/apps/shell/organizer_session.cpp
 +++ b/native-rebuild/apps/shell/organizer_session.cpp
 @@ -14,6 +14,7 @@
@@ -184,6 +184,32 @@ index 1b4de5a..2ac3d44 100644
                  if((w==VK_RETURN||w==VK_SPACE)&&view.selected){Open(*view.selected);return 0;}
                  if(w==VK_DELETE&&!interaction.Selected().empty()){RemoveSelection();return 0;}
                  if(w==VK_TAB&&(GetKeyState(VK_CONTROL)&0x8000)){CycleTab((GetKeyState(VK_SHIFT)&0x8000)!=0);return 0;}
+@@ -1650,7 +1774,7 @@ struct OrganizerSession::Impl {
+             {"layout",host&&host->layout==organizer::Layout::List?"list":"icons"},{"collections",std::move(collections)}};
+         value["iconScale"]=host?host->iconScale:70;
+         value["iconSpacing"]=host?host->iconSpacing:organizer::DefaultIconSpacing;
+-        value["showNames"]=host?host->showNames:true;
++        value["showNames"]=shownTab?shownTab->showNames:true;
+         const auto instances=SettingsInstances();
+         const auto shown=std::find_if(instances.begin(),instances.end(),[&](const auto& value){
+             return value.host==host&&value.tab==shownTab;
+@@ -1902,8 +2026,14 @@ struct OrganizerSession::Impl {
+             case ui::PageCommand::OrganizerLiquidGlass:handled=Apply([&](auto& s){group(s,[](auto& c){c.frosted=false;c.transparent=false;});});break;
+             case ui::PageCommand::OrganizerFrostedGlass:handled=Apply([&](auto& s){group(s,[](auto& c){c.frosted=true;c.transparent=false;});});break;
+             case ui::PageCommand::OrganizerMaterialNone:handled=Apply([&](auto& s){group(s,[](auto& c){c.frosted=false;c.transparent=true;});});break;
+-            case ui::PageCommand::OrganizerShowNamesOn:handled=Apply([&](auto& s){group(s,[](auto& c){c.showNames=true;});});break;
+-            case ui::PageCommand::OrganizerShowNamesOff:handled=Apply([&](auto& s){group(s,[](auto& c){c.showNames=false;});});break;
++            case ui::PageCommand::OrganizerShowNamesOn:handled=Apply([&](auto& s){
++                const auto* active=organizer::ActiveTab(s,shownId);
++                if(auto* tab=organizer::Find(s,active?active->id:shownId))tab->showNames=true;
++            });break;
++            case ui::PageCommand::OrganizerShowNamesOff:handled=Apply([&](auto& s){
++                const auto* active=organizer::ActiveTab(s,shownId);
++                if(auto* tab=organizer::Find(s,active?active->id:shownId))tab->showNames=false;
++            });break;
+             case ui::PageCommand::OrganizerReset:handled=Apply([&](auto& s){
+                 if(auto* shown=organizer::Find(s,shownId))organizer::Reset(*shown);
+                 if(automaticDesktop)organizer::RestoreDesktopCollections(s);});break;
 diff --git a/native-rebuild/cmake/LayerSessions.cmake b/native-rebuild/cmake/LayerSessions.cmake
 index 43154b4..a3d29ea 100644
 --- a/native-rebuild/cmake/LayerSessions.cmake
@@ -197,6 +223,64 @@ index 43154b4..a3d29ea 100644
  target_include_directories(lume-organizer-session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
  target_compile_definitions(lume-organizer-session PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
  target_link_libraries(lume-organizer-session PUBLIC lume-organizer-view lume-widget-window lume-platform-windows PRIVATE shell32 ole32 uuid)
+diff --git a/native-rebuild/core/organizer/organizer_model.cpp b/native-rebuild/core/organizer/organizer_model.cpp
+index a3630ea..a9bca45 100644
+--- a/native-rebuild/core/organizer/organizer_model.cpp
++++ b/native-rebuild/core/organizer/organizer_model.cpp
+@@ -191,7 +191,7 @@ void PromoteFirstChild(State& state,const std::string& hostId){
+     if(heir->id!=DefaultCollectionId)heir->enabled=host->enabled;
+     heir->locked=host->locked;
+     heir->frosted=host->frosted;heir->transparent=host->transparent;heir->mode=host->mode;heir->layout=host->layout;
+-    heir->iconScale=host->iconScale;heir->iconSpacing=host->iconSpacing;heir->showNames=host->showNames;
++    heir->iconScale=host->iconScale;heir->iconSpacing=host->iconSpacing;
+     heir->active=host->active==hostId||host->active==heirId?std::string{}:host->active;
+     for(auto& value:state.collections)if(value.parent==hostId&&value.id!=heirId)value.parent=heirId;
+ }
+@@ -201,7 +201,7 @@ Change MergeGroup(State& state,std::string_view sourceId,std::string_view target
+     if(!source||!target||source==target)return Change::Invalid;
+     const std::string sourceHost=source->id,targetHost=target->id;
+     const auto mode=target->mode;const auto layout=target->layout;const auto iconScale=target->iconScale;
+-    const auto iconSpacing=target->iconSpacing;const auto showNames=target->showNames;
++    const auto iconSpacing=target->iconSpacing;
+     std::vector<Collection> moved,kept;
+     for(auto& value:state.collections){
+         if(value.id==sourceHost||value.parent==sourceHost)moved.push_back(std::move(value));
+@@ -211,7 +211,7 @@ Change MergeGroup(State& state,std::string_view sourceId,std::string_view target
+     for(auto& value:moved){
+         value.parent=targetHost;value.active.clear();value.bounds.reset();
+         if(value.id!=DefaultCollectionId)value.enabled=true;
+-        value.mode=mode;value.layout=layout;value.iconScale=iconScale;value.iconSpacing=iconSpacing;value.showNames=showNames;
++        value.mode=mode;value.layout=layout;value.iconScale=iconScale;value.iconSpacing=iconSpacing;
+     }
+     // Insert after the target group's last tab so tab order follows drops.
+     auto at=kept.begin();
+@@ -238,7 +238,7 @@ Change DetachTab(State& state,std::string_view tabId,Bounds bounds){
+     if(tab->id!=DefaultCollectionId)tab->enabled=true;
+     tab->locked=false;tab->frosted=host->frosted;tab->transparent=host->transparent;
+     tab->mode=Mode::Expanded;tab->layout=host->layout;tab->active.clear();
+-    tab->iconScale=host->iconScale;tab->iconSpacing=host->iconSpacing;tab->showNames=host->showNames;
++    tab->iconScale=host->iconScale;tab->iconSpacing=host->iconSpacing;
+     const std::string hostId=tab->parent;tab->parent.clear();
+     auto* owner=Find(state,hostId);if(owner->active==id)owner->active.clear();
+     return Change::Changed;
+@@ -271,7 +271,7 @@ Change MoveTab(State& state,std::string_view tabId,std::size_t to){
+         if(next->id!=DefaultCollectionId)next->enabled=previous->enabled;
+         next->locked=previous->locked;
+         next->frosted=previous->frosted;next->transparent=previous->transparent;next->mode=previous->mode;next->layout=previous->layout;
+-        next->iconScale=previous->iconScale;next->iconSpacing=previous->iconSpacing;next->showNames=previous->showNames;
++        next->iconScale=previous->iconScale;next->iconSpacing=previous->iconSpacing;
+         next->active=visible==newHost?std::string{}:visible;
+         previous->parent=newHost;previous->active.clear();previous->bounds.reset();
+         if(previous->id!=DefaultCollectionId)previous->enabled=true;
+@@ -291,7 +291,7 @@ void SyncGroups(State& state){
+         if(tab.parent.empty())continue;
+         const auto* host=Find(state,tab.parent);if(!host)continue;
+         tab.mode=host->mode;tab.layout=host->layout;tab.frosted=host->frosted;tab.transparent=host->transparent;tab.locked=host->locked;
+-        tab.iconScale=host->iconScale;tab.iconSpacing=host->iconSpacing;tab.showNames=host->showNames;
++        tab.iconScale=host->iconScale;tab.iconSpacing=host->iconSpacing;
+         if(tab.id!=DefaultCollectionId)tab.enabled=true;
+         tab.bounds.reset();tab.active.clear();
+     }
 diff --git a/native-rebuild/platform/windows/minimize_animation/build-minimize-hosts.ps1 b/native-rebuild/platform/windows/minimize_animation/build-minimize-hosts.ps1
 index 98df36c..a3b1f88 100644
 --- a/native-rebuild/platform/windows/minimize_animation/build-minimize-hosts.ps1
