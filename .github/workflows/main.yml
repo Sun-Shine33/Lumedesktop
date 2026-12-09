@@ -1,0 +1,43 @@
+name: Build LumeDesktop (Windows x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Apply organizer context menu patch
+        shell: bash
+        run: git apply --ignore-space-change --ignore-whitespace organizer-hybrid-context-menu.patch
+
+      - name: Set up MSVC x64 Developer Command Prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Configure CMake (windows-release)
+        shell: cmd
+        run: |
+          chcp 65001
+          cd native-rebuild
+          cmake --preset windows-release
+
+      - name: Build LumeDesktop (windows-release)
+        shell: cmd
+        run: |
+          chcp 65001
+          cd native-rebuild
+          cmake --build --preset windows-release
+
+      - name: Upload compiled release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumeDesktop-win64-custom
+          path: build-artifacts/native-rebuild/release/
+          retention-days: 14
