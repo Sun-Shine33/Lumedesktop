@@ -35,9 +35,54 @@ jobs:
           cd native-rebuild
           cmake --build --preset windows-release
 
-      - name: Upload compiled release artifact
+      - name: Stage clean runtime files only
+        shell: pwsh
+        run: |
+          $src = "build-artifacts/native-rebuild/release"
+          $dst = "build-artifacts/lume-dist"
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+
+          $files = @(
+            "LumeShell.exe",
+            "LumeLauncher.exe",
+            "LumeMusicHost.exe",
+            "LumeIconHost.exe",
+            "LumeMinimizeHost32.exe",
+            "LumeMinimizeHost64.exe",
+            "LumeGlass.dll",
+            "LumeGlass.NOTICE",
+            "LumeMinimizeHook32.dll",
+            "LumeMinimizeHook64.dll",
+            "LumeMinimize.NOTICE.md",
+            "LumeMinimize.SOURCES.md",
+            "WebView2Loader.dll",
+            "ui-integrity.stamp"
+          )
+          foreach ($f in $files) {
+            $p = Join-Path $src $f
+            if (Test-Path -LiteralPath $p) {
+              Copy-Item -LiteralPath $p -Destination $dst -Force
+            }
+          }
+
+          $mpvDll = Join-Path $src "lume-mpv-stream.dll"
+          if (Test-Path -LiteralPath $mpvDll) {
+            $wpDir = Join-Path $dst "wallpaper-runtime"
+            New-Item -ItemType Directory -Force -Path $wpDir | Out-Null
+            Copy-Item -LiteralPath $mpvDll -Destination $wpDir -Force
+          }
+
+          $dirs = @("ui", "taskbar-runtime", "Assets", "licenses", "notification-identity")
+          foreach ($d in $dirs) {
+            $p = Join-Path $src $d
+            if (Test-Path -LiteralPath $p) {
+              Copy-Item -LiteralPath $p -Destination $dst -Recurse -Force
+            }
+          }
+
+      - name: Upload clean runtime artifact
         uses: actions/upload-artifact@v4
         with:
           name: LumeDesktop-win64-custom
-          path: build-artifacts/native-rebuild/release/
+          path: build-artifacts/lume-dist/
           retention-days: 14
