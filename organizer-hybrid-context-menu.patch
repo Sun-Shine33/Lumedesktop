@@ -223,6 +223,19 @@ index 43154b4..a3d29ea 100644
  target_include_directories(lume-organizer-session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
  target_compile_definitions(lume-organizer-session PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
  target_link_libraries(lume-organizer-session PUBLIC lume-organizer-view lume-widget-window lume-platform-windows PRIVATE shell32 ole32 uuid)
+diff --git a/native-rebuild/core/organizer/desktop_organization.cpp b/native-rebuild/core/organizer/desktop_organization.cpp
+index 33096b4..a721e32 100644
+--- a/native-rebuild/core/organizer/desktop_organization.cpp
++++ b/native-rebuild/core/organizer/desktop_organization.cpp
+@@ -89,7 +89,7 @@ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey
+         std::vector<std::string> keep;
+         for(auto& path:collection->dismissed){
+             const auto identity=key(path);
+-            if(present.count(identity)||!dismissed.insert(identity).second){result.changed=true;continue;}
++            if(!live.count(identity)||present.count(identity)||!dismissed.insert(identity).second){result.changed=true;continue;}
+             keep.push_back(std::move(path));
+         }
+         collection->dismissed=std::move(keep);
 diff --git a/native-rebuild/core/organizer/organizer_model.cpp b/native-rebuild/core/organizer/organizer_model.cpp
 index a3630ea..a9bca45 100644
 --- a/native-rebuild/core/organizer/organizer_model.cpp
