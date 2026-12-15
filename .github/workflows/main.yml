@@ -12,9 +12,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Apply organizer context menu patch
+      - name: Apply custom patches
         shell: bash
-        run: git apply --ignore-space-change --ignore-whitespace organizer-hybrid-context-menu.patch
+        run: |
+          git apply --ignore-space-change --ignore-whitespace organizer-hybrid-context-menu.patch
+          git apply --ignore-space-change --ignore-whitespace dock-merge-and-launch.patch
 
       - name: Set up MSVC x64 Developer Command Prompt
         uses: ilammy/msvc-dev-cmd@v1

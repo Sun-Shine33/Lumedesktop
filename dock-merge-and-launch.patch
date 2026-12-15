@@ -1,0 +1,649 @@
+diff --git a/native-rebuild/apps/shell/dock_session.cpp b/native-rebuild/apps/shell/dock_session.cpp
+index 8ad5387..d7cc2eb 100644
+--- a/native-rebuild/apps/shell/dock_session.cpp
++++ b/native-rebuild/apps/shell/dock_session.cpp
+@@ -279,7 +279,8 @@ struct DockSession::Impl {
+                 // Running entries represent windows; only explicit pins are
+                 // real references the user can drag to the Recycle Bin.
+                 return item.kind == dock::Kind::Pinned && QueueRecycle(slot, {item.path}, bin.path);
+-            }};
++            },
++            [this,slot](std::size_t index) { activeSlot = slot; LaunchNewInstance(ResolveDockItem(index)); }};
+     }
+     std::vector<DisplayMonitor> ReadScreens() const {
+         return options.monitors ? options.monitors() : ConnectedDisplayMonitors();
+@@ -971,7 +972,7 @@ struct DockSession::Impl {
+         if (self && message == WM_TIMER && w == EdgeSummonTimer) { self->BeginEdgeSummon(true); return 0; }
+         if (self && message == SummonedDockDismissed) { self->EndSummon(); return 0; }
+         if (self && message == DockShellMenuResultMessage) {
+-            if (l >= 0 && l <= static_cast<LPARAM>(DockShellMenuAction::Reveal))
++            if (l >= 0 && l <= static_cast<LPARAM>(lume::platform::windows::DockShellMenuLastAction))
+                 self->FinishDockShellMenu(w, static_cast<DockShellMenuAction>(l));
+             return 0;
+         }
+@@ -1263,6 +1264,44 @@ struct DockSession::Impl {
+             diag::Log("dock-notification-area", "Unable to start Explorer request");
+         }
+     }
++    std::string ProgramTarget(const dock::Item& item) const {
++        if (!item.runningProgram.empty()) return item.runningProgram;
++        if (item.kind == dock::Kind::Pinned && item.orderIndex < targets.size() && !targets[item.orderIndex].empty())
++            return targets[item.orderIndex];
++        if (!item.target.empty()) return item.target;
++        return item.path;
++    }
++    bool CanNewWindowItem(const dock::Item& item) const {
++        if (item.kind != dock::Kind::Running && !(item.kind == dock::Kind::Pinned && item.running)) return false;
++        const auto target = ProgramTarget(item);
++        return !target.empty() && !IsLumePath(target) && !dock_sources::IsRecycleBin(item.path);
++    }
++    void LaunchNewItem(const dock::Item& item, std::size_t index) {
++        if (item.kind != dock::Kind::Collection) collectionPopup.Hide();
++        if (item.kind == dock::Kind::Pinned) {
++            launchpad.Hide();
++            const auto target = ProgramTarget(item);
++            if (index < items.size()) ActiveDock().RecordAppClick(index, target);
++            if (dock_sources::IsWindowsSettings(target)) OpenOrganizerTarget(L"ms-settings:");
++            else OpenDesktopApplication(OrganizerWide(item.path));
++            SetTimer(helper, SettleTimer, 600, nullptr);
++            return;
++        }
++        if (item.kind == dock::Kind::Running) {
++            launchpad.Hide();
++            if (index < items.size()) ActiveDock().RecordAppClick(index, item.path);
++            if (IsLumePath(item.path)) { if (openManager) openManager(); }
++            else if (dock_sources::IsWindowsSettings(item.path)) OpenOrganizerTarget(L"ms-settings:");
++            else OpenDesktopApplication(OrganizerWide(item.path));
++            SetTimer(helper, SettleTimer, 600, nullptr);
++            return;
++        }
++    }
++    void LaunchNewInstance(std::size_t index) {
++        if (index >= items.size()) return;
++        const auto item = items[index];
++        LaunchNewItem(item, index);
++    }
+     void Activate(std::size_t index) {
+         if (index >= items.size()) return;
+         const auto item = items[index];
+@@ -1449,11 +1488,13 @@ struct DockSession::Impl {
+         add(A::Settings); add(A::NewCollection); add(A::CloseDock);
+         if (!prefs.showStartMenu) add(A::AddStartMenu);
+         if (!shellItem) add(A::Open);
++        if (CanNewWindowItem(item)) add(A::NewWindow);
+         const bool pinned = item.kind == K::Pinned || item.kind == K::Lume;
+         if (pinned) add(A::Unpin);
+-        else if (item.kind == K::Running && !item.path.empty()) {
+-            add(A::Pin);
+-            if (!IsLumePath(item.path)) add(A::CloseWindow);
++        else if (item.kind == K::Running && !item.path.empty()) add(A::Pin);
++        if ((item.kind == K::Running || (item.kind == K::Pinned && item.running)) &&
++            !item.path.empty() && !IsLumePath(ProgramTarget(item))) {
++            add(A::CloseWindow);
+         }
+         return menu;
+     }
+@@ -1475,6 +1516,12 @@ struct DockSession::Impl {
+             if (found != items.end()) Activate(static_cast<std::size_t>(found - items.begin()));
+             return;
+         }
++        if (action == A::NewWindow) {
++            const auto key = dock::MotionKey(item);
++            const auto found = std::find_if(items.begin(), items.end(), [&](const auto& entry) { return dock::MotionKey(entry) == key; });
++            LaunchNewItem(item, found != items.end() ? static_cast<std::size_t>(found - items.begin()) : DockWindow::None);
++            return;
++        }
+         if (item.kind == dock::Kind::Collection && dock::IsCollectionKey(item.path)) {
+             const auto id = item.path.substr(11);
+             if (const auto* group = dock::FindCollection(prefs, id)) {
+@@ -1516,7 +1563,7 @@ struct DockSession::Impl {
+             if (IsWindow(menu.owner)) PostMessageW(menu.owner, WM_NULL, 0, 0);
+         }
+         DestroyMenu(root);
+-        if (command >= base && command <= base + static_cast<UINT>(MenuAction::Reveal))
++        if (command >= base && command <= base + static_cast<UINT>(lume::platform::windows::DockShellMenuLastAction))
+             ExecuteIconMenu(menu, static_cast<MenuAction>(command - base));
+     }
+     void FinishDockShellMenu(UINT_PTR token, MenuAction action) {
+@@ -1568,10 +1615,12 @@ struct DockSession::Impl {
+         }
+         if (item->kind == dock::Kind::Collection) { CollectionMenu(item->path.substr(11), ActiveDock().Handle(), point); return; }
+         const bool onDock = item->kind == dock::Kind::Pinned || item->kind == dock::Kind::Lume;
++        const bool canClose = (item->kind == dock::Kind::Running || (item->kind == dock::Kind::Pinned && item->running)) &&
++                               !IsLumePath(ProgramTarget(*item));
+         const UINT command = Menu([&] {
+             return LumeWidgetMenu::ShowDockItem(ActiveDock().Handle(), point, onDock, false, false,
+                                                 true, prefs.frosted, prefs.transparent,
+-                                                item->kind == dock::Kind::Running && !IsLumePath(item->path),
++                                                canClose,
+                                                 prefs.showStartMenu, true, prefs.acrylic);
+         });
+         ApplyDockMenuCommand(command, item);
+@@ -1602,7 +1651,10 @@ struct DockSession::Impl {
+             }
+             break;
+         case CloseWindow:
+-            if (item && item->kind == dock::Kind::Running && !IsLumePath(item->path)) dock_sources::CloseProgram(item->path);
++            if (item && (item->kind == dock::Kind::Running || (item->kind == dock::Kind::Pinned && item->running))) {
++                const auto target = ProgramTarget(*item);
++                if (!target.empty() && !IsLumePath(target)) dock_sources::CloseProgram(target);
++            }
+             SetTimer(helper, SettleTimer, 600, nullptr);
+             break;
+         case Liquid: next.acrylic = false; next.frosted = false; next.transparent = false; Update(next); break;
+diff --git a/native-rebuild/core/dock/dock_model.cpp b/native-rebuild/core/dock/dock_model.cpp
+index cc3be1f..be5d59b 100644
+--- a/native-rebuild/core/dock/dock_model.cpp
++++ b/native-rebuild/core/dock/dock_model.cpp
+@@ -473,21 +473,34 @@ std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::v
+                             bool lumeVisible, int lumePosition, std::string_view lumePath, bool systemTray, bool showRunning, bool runningPreview) {
+     std::vector<Item> items{{Kind::Launchpad, {}, "\xe5\x90\xaf\xe5\x8a\xa8\xe5\x8f\xb0", false}};
+     const auto lumeSlot = std::clamp(lumePosition, 0, static_cast<int>(pinned.size()));
++    std::set<std::string> runningKeys, claimed;
++    std::map<std::string, const RunningApp*> runningByKey;
++    for (const auto& app : running) {
++        const auto key = pathKey(app.executable);
++        if (key.empty()) continue;
++        runningKeys.insert(key);
++        runningByKey.try_emplace(key, &app);
++    }
++    const auto lumeKey = lumeVisible && !lumePath.empty() ? pathKey(lumePath) : std::string{};
+     const auto addLume = [&] {
+-        if (lumeVisible) items.push_back({Kind::Lume, std::string(lumePath), "Lume", false, static_cast<std::size_t>(lumeSlot)});
++        if (!lumeVisible) return;
++        const auto found = !lumeKey.empty() ? runningByKey.find(lumeKey) : runningByKey.end();
++        const bool lumeLive = found != runningByKey.end();
++        if (lumeLive) claimed.insert(lumeKey);
++        items.push_back({Kind::Lume, std::string(lumePath), "Lume", lumeLive, static_cast<std::size_t>(lumeSlot)});
++        if (lumeLive && runningPreview) items.back().window = found->second->frontWindow;
+     };
+-    std::set<std::string> runningKeys, claimed;
+-    for (const auto& app : running) runningKeys.insert(pathKey(app.executable));
+     for (std::size_t i = 0; i < pinned.size(); ++i) {
+         if (static_cast<int>(i) == lumeSlot) addLume();
+         const auto target = pathKey(i < targets.size() && !targets[i].empty() ? targets[i] : pinned[i]);
+-        const bool live = !target.empty() && runningKeys.count(target) != 0;
++        const auto found = !target.empty() ? runningByKey.find(target) : runningByKey.end();
++        const bool live = found != runningByKey.end();
+         if (live) claimed.insert(target);
+         items.push_back({Kind::Pinned, pinned[i], EntryName(pinned[i]), live, i});
+         if (i < targets.size()) items.back().target = targets[i];
++        if (live && runningPreview) items.back().window = found->second->frontWindow;
+     }
+-    // Match launchers to their UI process for activation and the running dot.
+-    // This match does not remove the app from the separate running section.
++    // Match launchers to their UI process for activation, running dot, and deduplication.
+     for (auto& item : items) {
+         if (item.kind != Kind::Pinned || item.running) continue;
+         const auto target = pathKey(item.target.empty() ? item.path : item.target);
+@@ -497,6 +510,7 @@ std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::v
+             claimed.insert(key);
+             item.running = true;
+             item.runningProgram = app.executable;
++            if (runningPreview) item.window = app.frontWindow;
+             break;
+         }
+     }
+@@ -506,7 +520,7 @@ std::vector<Item> DockItems(const std::vector<std::string>& pinned, const std::v
+         std::set<std::string> shown;
+         for (const auto& app : running) {
+             const auto key = pathKey(app.executable);
+-            if (key.empty() || !shown.insert(key).second) continue;
++            if (key.empty() || claimed.count(key) || !shown.insert(key).second) continue;
+             if (app.asWindows) continue;  // its window thumbnails stand for it
+             extra.push_back({Kind::Running, app.executable, app.name.empty() ? EntryName(app.executable) : app.name, true});
+             if (runningPreview) extra.back().window = app.frontWindow;
+diff --git a/native-rebuild/platform/windows/dock/dock_sources.cpp b/native-rebuild/platform/windows/dock/dock_sources.cpp
+index dc5bae8..1742470 100644
+--- a/native-rebuild/platform/windows/dock/dock_sources.cpp
++++ b/native-rebuild/platform/windows/dock/dock_sources.cpp
+@@ -380,14 +380,99 @@ bool BringForward(HWND window, bool animateActivation) {
+     if (GetForegroundWindow() == target || GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) == window) return true;
+     return IsWindowVisible(target) && !IsIconic(target) && !IsIconic(window);
+ }
++HWND FindHiddenMainWindow(const std::string& key) {
++    if (key.empty()) return nullptr;
++    struct Search {
++        const std::string& key;
++        std::map<DWORD, std::wstring> images;
++        HWND best = nullptr;
++        int bestScore = -1;
++        long long bestArea = -1;
++    } search{key};
++    EnumWindows([](HWND window, LPARAM data) -> BOOL {
++        auto& state = *reinterpret_cast<Search*>(data);
++        DWORD pid = 0;
++        GetWindowThreadProcessId(window, &pid);
++        if (!pid || pid == GetCurrentProcessId()) return TRUE;
++        HiddenWindowInfo info;
++        info.visible = IsWindowVisible(window) != FALSE;
++        info.hasOwner = GetWindow(window, GW_OWNER) != nullptr;
++        info.style = GetWindowLongPtrW(window, GWL_STYLE);
++        info.exStyle = GetWindowLongPtrW(window, GWL_EXSTYLE);
++        info.titleLength = GetWindowTextLengthW(window);
++        WINDOWPLACEMENT placement{};
++        placement.length = sizeof(placement);
++        if (GetWindowPlacement(window, &placement)) {
++            info.width = placement.rcNormalPosition.right - placement.rcNormalPosition.left;
++            info.height = placement.rcNormalPosition.bottom - placement.rcNormalPosition.top;
++        }
++        wchar_t className[128]{};
++        GetClassNameW(window, className, ARRAYSIZE(className));
++        info.className = className;
++        if (!IsHiddenMainWindowCandidate(info)) return TRUE;
++
++        auto found = state.images.find(pid);
++        if (found == state.images.end()) found = state.images.emplace(pid, ImagePath(pid)).first;
++        if (found->second.empty()) return TRUE;
++        const auto normalized = organizer::NormalizeLocalPath(OrganizerUtf8(found->second));
++        if (!normalized || PathKey(*normalized) != state.key) return TRUE;
++
++        const int score = ((info.exStyle & WS_EX_APPWINDOW) ? 4 : 0) +
++                          ((info.style & WS_CAPTION) ? 2 : 0) +
++                          ((info.style & WS_MINIMIZEBOX) ? 1 : 0);
++        const long long area = static_cast<long long>(info.width) * info.height;
++        if (score > state.bestScore || (score == state.bestScore && area > state.bestArea)) {
++            state.best = window;
++            state.bestScore = score;
++            state.bestArea = area;
++        }
++        return TRUE;
++    }, reinterpret_cast<LPARAM>(&search));
++    return search.best;
++}
++
++bool ActivateHiddenWindow(HWND target, bool animateActivation) {
++    if (!IsWindow(target)) return false;
++    WINDOWPLACEMENT placement{};
++    placement.length = sizeof(placement);
++    const int showCmd = IsIconic(target) ? SW_RESTORE
++        : (GetWindowPlacement(target, &placement) && placement.showCmd == SW_SHOWMAXIMIZED) ? SW_SHOWMAXIMIZED
++        : SW_SHOW;
++    ShowWindow(target, showCmd);
++    if (!IsWindowVisible(target)) return false;
++    BringForward(target, animateActivation);
++    return IsWindowVisible(target) != FALSE;
++}
+ }  // namespace
+ 
++bool IsHiddenMainWindowCandidate(const HiddenWindowInfo& info) {
++    if (info.visible || info.hasOwner) return false;
++    if ((info.exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return false;
++    if ((info.style & WS_CHILD) != 0) return false;
++    const bool hasAppChrome =
++        (info.style & (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) != 0 ||
++        (info.exStyle & WS_EX_APPWINDOW) != 0;
++    if (!hasAppChrome) return false;
++    if (info.titleLength <= 0 || info.width < 120 || info.height < 80) return false;
++    for (const auto* blocked : {L"IME", L"MSCTFIME UI", L"tooltips_class32", L"WorkerW", L"Progman",
++                                L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd", L"Chrome_MessageWindow",
++                                L"GDI+ Hook Window Class", L"Qt5TrayIconMessageWindowClass",
++                                L"Qt6TrayIconMessageWindowClass"}) {
++        if (_wcsicmp(info.className.c_str(), blocked) == 0) return false;
++    }
++    return true;
++}
++
+ bool ActivateProgram(const std::string& executable, bool animateActivation) {
+     const auto key = PathKey(executable);
+     std::vector<HWND> mine;
+     for (const auto& window : Windows())
+         if (window.key == key) mine.push_back(window.handle);
+-    if (mine.empty()) return false;
++    if (mine.empty()) {
++        if (const HWND hidden = FindHiddenMainWindow(key))
++            return ActivateHiddenWindow(hidden, animateActivation);
++        return false;
++    }
+     const HWND foreground = GetForegroundWindow();
+     const auto current = std::find(mine.begin(), mine.end(), foreground);
+     HWND target = mine.front();
+diff --git a/native-rebuild/platform/windows/dock/dock_sources.h b/native-rebuild/platform/windows/dock/dock_sources.h
+index a9c33fc..779e397 100644
+--- a/native-rebuild/platform/windows/dock/dock_sources.h
++++ b/native-rebuild/platform/windows/dock/dock_sources.h
+@@ -17,8 +17,20 @@ std::string ShortcutTarget(const std::string& path);
+ // Programs with a taskbar-style window (visible, unowned, not a tool window,
+ // not cloaked), excluding this process and Explorer's shell windows.
+ std::vector<dock::RunningApp> RunningApps();
++struct HiddenWindowInfo {
++    bool visible = false;
++    bool hasOwner = false;
++    LONG_PTR style = 0;
++    LONG_PTR exStyle = 0;
++    int titleLength = 0;
++    int width = 0;
++    int height = 0;
++    std::wstring className;
++};
++bool IsHiddenMainWindowCandidate(const HiddenWindowInfo& info);
+ // Restores and focuses the program's windows; a program already in front is
+-// minimized, and one with several windows cycles to the next. Returns false
++// minimized, and one with several windows cycles to the next. Falls back to a
++// strict hidden main-window probe (e.g. tray-minimized apps). Returns false
+ // when the program has no window (the caller starts it instead).
+ bool ActivateProgram(const std::string& executable, bool animateActivation = false);
+ bool CloseProgram(const std::string& executable);
+diff --git a/native-rebuild/platform/windows/dock/dock_window.cpp b/native-rebuild/platform/windows/dock/dock_window.cpp
+index dd388cb..46744c9 100644
+--- a/native-rebuild/platform/windows/dock/dock_window.cpp
++++ b/native-rebuild/platform/windows/dock/dock_window.cpp
+@@ -271,7 +271,7 @@ struct DockWindow::Impl {
+     POINT overlayOrigin{};
+     double lastFrame = 0;
+     float pointerX = -1e9f, pointerY = -1e9f;
+-    std::size_t hover = None, pressed = None, dragged = None, dropSlot = 0;
++    std::size_t hover = None, pressed = None, middlePressed = None, dragged = None, dropSlot = 0;
+     HWND organizerDrop = nullptr;
+     POINT pressPoint{};
+     float dragX = 0, dragY = 0, grabOffset = 0, grabOffsetY = 0;
+@@ -595,7 +595,7 @@ struct DockWindow::Impl {
+         if (look.transparent || look.acrylic) { material.Detach(); lastMaterial = {}; }
+         const float previousPointerX = pointerX, previousPointerY = pointerY;
+         const bool hadPointer = hovering && previousPointerX > -1e8f && previousPointerY > -1e8f;
+-        pressed = hover = None;
++        pressed = middlePressed = hover = None;
+         HidePreview();
+         std::map<std::string, Motion> kept;
+         for (const auto& item : items) {
+@@ -1594,7 +1594,7 @@ struct DockWindow::Impl {
+         visible = false;
+         paintPending=false;
+         desktopLayer.Stop();
+-        dragged = pressed = hover = gapSlot = None;
++        dragged = pressed = middlePressed = hover = gapSlot = None;
+         collectTarget = discardTarget = None; dropCollection.clear();
+         recycleHover.clear();
+         pendingRecycle = recycling = {};
+@@ -1794,12 +1794,28 @@ struct DockWindow::Impl {
+             }
+             if (GetCapture() == hwnd) ReleaseCapture();
+             const auto hit = self->HitAt(self->Dip(l, false), self->Dip(l, true));
+-            if (hit != None && hit == pressed && self->ports.activate) self->ports.activate(hit);
++            if (hit != None && hit == pressed) {
++                if ((w & MK_SHIFT) != 0 && self->ports.launchNew) self->ports.launchNew(hit);
++                else if (self->ports.activate) self->ports.activate(hit);
++            }
++            return 0;
++        }
++        case WM_MBUTTONDOWN: {
++            const auto hit = self->HitAt(self->Dip(l, false), self->Dip(l, true));
++            self->middlePressed = hit;
++            self->HidePreview();
++            return 0;
++        }
++        case WM_MBUTTONUP: {
++            const auto pressed = self->middlePressed;
++            self->middlePressed = None;
++            const auto hit = self->HitAt(self->Dip(l, false), self->Dip(l, true));
++            if (hit != None && hit == pressed && self->ports.launchNew) self->ports.launchNew(hit);
+             return 0;
+         }
+         case WM_CAPTURECHANGED:
+             if (self->dragged != None && reinterpret_cast<HWND>(l) != hwnd) self->EndDrag(false);
+-            self->pressed = None;
++            self->pressed = self->middlePressed = None;
+             return 0;
+         case WM_KEYDOWN:
+             if (w == VK_ESCAPE && self->dragged != None) { ReleaseCapture(); return 0; }
+diff --git a/native-rebuild/platform/windows/dock/dock_window.h b/native-rebuild/platform/windows/dock/dock_window.h
+index 4486dd3..d71ab78 100644
+--- a/native-rebuild/platform/windows/dock/dock_window.h
++++ b/native-rebuild/platform/windows/dock/dock_window.h
+@@ -71,6 +71,7 @@ struct DockWindowPorts {
+     bool publishSlots = true;
+     // Queue an internal drop onto the bin. Completion arrives on the Dock UI thread.
+     std::function<bool(const dock::Item& source, const dock::Item& bin)> recycleItem;
++    std::function<void(std::size_t index)> launchNew = {};
+ };
+ // The Dock: a glass bar at desktop level, positioned in the primary work
+ // area (bottom-centre by default), with a transparent icon layer above it so icons can magnify past the
+diff --git a/native-rebuild/platform/windows/organizer/dock_shell_menu.h b/native-rebuild/platform/windows/organizer/dock_shell_menu.h
+index 1bad868..48ac138 100644
+--- a/native-rebuild/platform/windows/organizer/dock_shell_menu.h
++++ b/native-rebuild/platform/windows/organizer/dock_shell_menu.h
+@@ -6,8 +6,9 @@ namespace lume::platform::windows {
+ enum class DockShellMenuAction : unsigned {
+     None, Unavailable, Pin, Unpin, CloseWindow, Settings, Options, Open,
+     NewCollection, Remove, CloseDock, NoneMaterial, Liquid, Frosted, Acrylic,
+-    AddStartMenu, RenameCollection, DeleteCollection, Reveal
++    AddStartMenu, RenameCollection, DeleteCollection, Reveal, NewWindow
+ };
++inline constexpr DockShellMenuAction DockShellMenuLastAction = DockShellMenuAction::NewWindow;
+ 
+ struct DockShellMenuOptions {
+     std::uint32_t actions=0;
+@@ -18,13 +19,13 @@ struct DockShellMenuOptions {
+ inline constexpr UINT DockShellMenuResultMessage=WM_APP+0x6c4;
+ inline constexpr std::uint32_t DockShellMenuBit(DockShellMenuAction action) {
+     const auto id=static_cast<unsigned>(action);
+-    return id>=2&&id<=static_cast<unsigned>(DockShellMenuAction::Reveal)?1u<<id:0;
++    return id>=2&&id<=static_cast<unsigned>(DockShellMenuLastAction)?1u<<id:0;
+ }
+ inline constexpr auto DockShellMenuMaterialBits=DockShellMenuBit(DockShellMenuAction::NoneMaterial)|
+     DockShellMenuBit(DockShellMenuAction::Liquid)|DockShellMenuBit(DockShellMenuAction::Frosted)|
+     DockShellMenuBit(DockShellMenuAction::Acrylic);
+ inline constexpr bool ValidDockShellMenuOptions(DockShellMenuOptions options) {
+-    constexpr auto allowed=(DockShellMenuBit(DockShellMenuAction::Reveal)<<1)-4;
++    constexpr auto allowed=(DockShellMenuBit(DockShellMenuLastAction)<<1)-4;
+     return options.actions&&!(options.actions&~allowed)&&
+         (options.material==DockShellMenuAction::None||
+          (DockShellMenuBit(options.material)&DockShellMenuMaterialBits));
+@@ -41,6 +42,7 @@ inline bool AppendDockShellMenu(HMENU root,DockShellMenuOptions options,UINT com
+                         commandBase+static_cast<UINT>(action),options.english?en:zh);
+     };
+     bool ok=add(menu,A::Open,L"打开",L"Open")&&
++        add(menu,A::NewWindow,L"打开新窗口",L"New window")&&
+         add(menu,A::Reveal,L"打开文件所在位置",L"Open file location")&&
+         add(menu,A::Pin,L"固定到 Dock",L"Pin to Dock")&&
+         add(menu,A::Unpin,L"从 Dock 移除",L"Remove from Dock")&&
+diff --git a/native-rebuild/platform/windows/organizer/organizer_icon_host.cpp b/native-rebuild/platform/windows/organizer/organizer_icon_host.cpp
+index 333b1da..10ea434 100644
+--- a/native-rebuild/platform/windows/organizer/organizer_icon_host.cpp
++++ b/native-rebuild/platform/windows/organizer/organizer_icon_host.cpp
+@@ -296,7 +296,7 @@ bool ShowShellContextMenu(HWND parent,POINT point,const std::vector<std::wstring
+         context->InvokeCommand(reinterpret_cast<LPCMINVOKECOMMANDINFO>(&invoke));
+     }else{
+         if(dockSelected&&selected>DockCommandBase&&
+-           selected<=DockCommandBase+static_cast<UINT>(DockShellMenuAction::Reveal))
++           selected<=DockCommandBase+static_cast<UINT>(lume::platform::windows::DockShellMenuLastAction))
+             *dockSelected=selected-DockCommandBase;
+         if(IsWindow(parent))SetForegroundWindow(parent);
+     }
+diff --git a/native-rebuild/tests/unit/dock_context_menu_test.cpp b/native-rebuild/tests/unit/dock_context_menu_test.cpp
+index d06047a..6b0b564 100644
+--- a/native-rebuild/tests/unit/dock_context_menu_test.cpp
++++ b/native-rebuild/tests/unit/dock_context_menu_test.cpp
+@@ -6,6 +6,7 @@
+ #include "platform/windows/lume_window_ids.h"
+ #include "platform/windows/dock/launchpad_window.h"
+ #include "platform/windows/dock/dock_sources.h"
++#include "platform/windows/organizer/dock_shell_menu.h"
+ #include "platform/windows/organizer/organizer_icon_client.h"
+ #include "platform/windows/organizer/organizer_text.h"
+ #include "platform/windows/ui_stall_trace.h"
+@@ -1199,6 +1200,54 @@ int wmain(int argc, wchar_t** argv) {
+         return 0;
+     }
+     if (argc > 1 && wcscmp(argv[1], L"--scenario") == 0) {
++        {   // Verify NewWindow shell menu protocol bits & menu item generation.
++            using lume::platform::windows::DockShellMenuAction;
++            using lume::platform::windows::DockShellMenuBit;
++            using lume::platform::windows::DockShellMenuOptions;
++            using lume::platform::windows::ValidDockShellMenuOptions;
++            using lume::platform::windows::AppendDockShellMenu;
++            DockShellMenuOptions opts;
++            opts.actions = DockShellMenuBit(DockShellMenuAction::Open) |
++                           DockShellMenuBit(DockShellMenuAction::NewWindow) |
++                           DockShellMenuBit(DockShellMenuAction::CloseWindow);
++            Check(ValidDockShellMenuOptions(opts), "NewWindow action bit is valid in DockShellMenuOptions");
++            const HMENU root = CreatePopupMenu();
++            Check(root != nullptr && AppendDockShellMenu(root, opts, 0x8100), "AppendDockShellMenu accepts NewWindow");
++            const HMENU sub = GetSubMenu(root, 0);
++            Check(sub != nullptr && GetMenuItemCount(sub) >= 3 &&
++                  GetMenuItemID(sub, 1) == 0x8100u + static_cast<UINT>(DockShellMenuAction::NewWindow),
++                  "NewWindow appears immediately after Open in Dock shell menu");
++            DestroyMenu(root);
++        }
++        {   // Verify strict hidden main-window filter (tray-minimized apps vs background helper windows).
++            using lume::platform::windows::dock_sources::HiddenWindowInfo;
++            using lume::platform::windows::dock_sources::IsHiddenMainWindowCandidate;
++            HiddenWindowInfo wechat;
++            wechat.visible = false;
++            wechat.hasOwner = false;
++            wechat.style = WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU;
++            wechat.titleLength = 2;
++            wechat.width = 900;
++            wechat.height = 650;
++            wechat.className = L"WeChatMainWndForPC";
++            Check(IsHiddenMainWindowCandidate(wechat), "hidden borderless tray app main window is matched");
++
++            HiddenWindowInfo standard = wechat;
++            standard.style = WS_OVERLAPPEDWINDOW;
++            standard.className = L"AppWindow";
++            Check(IsHiddenMainWindowCandidate(standard), "hidden standard overlapped main window is matched");
++
++            auto noTitle = standard; noTitle.titleLength = 0;
++            Check(!IsHiddenMainWindowCandidate(noTitle), "hidden window without title is rejected");
++            auto tiny = standard; tiny.width = 1; tiny.height = 1;
++            Check(!IsHiddenMainWindowCandidate(tiny), "hidden 1x1 background helper window is rejected");
++            auto tool = standard; tool.exStyle |= WS_EX_TOOLWINDOW;
++            Check(!IsHiddenMainWindowCandidate(tool), "hidden tool window is rejected");
++            auto owned = standard; owned.hasOwner = true;
++            Check(!IsHiddenMainWindowCandidate(owned), "hidden owned popup is rejected");
++            auto msgWin = standard; msgWin.className = L"Chrome_MessageWindow";
++            Check(!IsHiddenMainWindowCandidate(msgWin), "hidden Chrome_MessageWindow is rejected");
++        }
+         StartupRecoveryScenario();
+         SummonEdgeScenario(); Scenario(); PopupProbe(false); DragGhostProbe();
+         std::puts("PASS Dock collection lifecycle, transactional dragging, popup paging and launch, menu crash regressions and the launchpad drag pointer window");
+diff --git a/native-rebuild/tests/unit/dock_model_test.cpp b/native-rebuild/tests/unit/dock_model_test.cpp
+index b2852ea..6a37807 100644
+--- a/native-rebuild/tests/unit/dock_model_test.cpp
++++ b/native-rebuild/tests/unit/dock_model_test.cpp
+@@ -138,27 +138,36 @@ int main() {
+     Check(PageItems(many, 0).size() == 21 && PageItems(many, 2).size() == 3 && PageItems(many, 2)[0].name == "42", "page slice");
+     Check(PageItems(many, 9).size() == 3 && PageItems(many, -4).size() == 21, "out-of-range pages clamp");
+ 
+-    // Dock: launchpad, Lume, pinned (running dot via resolved target), separator, other running programs.
++    // Dock: launchpad, Lume, pinned (running dot via resolved target), separator, unpinned running programs.
+     const std::vector<std::string> pinned{"C:\\Users\\a\\Desktop\\Chrome.lnk", "C:\\Apps\\music.exe"};
+     const std::vector<std::string> targets{"C:\\Program Files\\Chrome\\chrome.exe", "C:\\Apps\\music.exe"};
+     const auto dockItems = DockItems(pinned, targets,
+         {{"c:\\program files\\chrome\\CHROME.EXE", "Chrome"}, {"C:\\Apps\\editor.exe", "Editor"}, {"C:\\Apps\\editor.exe", "Editor"}}, key);
+-    Check(dockItems.size() == 7, "launchpad, Lume, 2 pinned, separator, 2 running");
++    Check(dockItems.size() == 6, "launchpad, Lume, 2 pinned, separator, 1 unpinned running");
+     Check(dockItems[0].kind == Kind::Launchpad && dockItems[1].kind == Kind::Lume, "fixed first two items");
+     Check(dockItems[2].kind == Kind::Pinned && dockItems[2].running && dockItems[2].name == "Chrome", "shortcut target matches running program");
+     Check(dockItems[3].kind == Kind::Pinned && !dockItems[3].running, "idle pinned program has no dot");
+-    Check(dockItems[4].kind == Kind::Separator && dockItems[5].kind == Kind::Running && dockItems[5].name == "Chrome" &&
+-          dockItems[6].kind == Kind::Running && dockItems[6].name == "Editor" && dockItems[6].running,
+-          "pinned apps also appear on the right, with duplicate windows grouped once");
++    Check(dockItems[4].kind == Kind::Separator && dockItems[5].kind == Kind::Running &&
++          dockItems[5].name == "Editor" && dockItems[5].running,
++          "pinned apps merge with running state; unpinned apps appear once on the right");
+     Check(DockItems({}, {}, {}, key).size() == 2, "no separator without running extras");
++    {   // When every running app is already pinned, no separator or running section is added.
++        const auto allPinned = DockItems(pinned, targets,
++            {{"c:\\program files\\chrome\\CHROME.EXE", "Chrome"}, {"C:\\Apps\\music.exe", "Music"}}, key);
++        Check(allPinned.size() == 4 && allPinned[2].running && allPinned[3].running &&
++              std::none_of(allPinned.begin(), allPinned.end(), [](const auto& item) {
++                  return item.kind == Kind::Separator || item.kind == Kind::Running;
++              }),
++              "all-pinned running apps omit separator and duplicate running icons");
++    }
+     {   // A launcher whose UI runs from a subfolder under another name keeps one icon.
+         const std::vector<std::string> launcher{"C:\\Users\\a\\Desktop\\WeGame.lnk"};
+         const std::vector<std::string> launcherTarget{"C:\\Program Files (x86)\\WeGame\\wegame.exe"};
+         const auto claimed = DockItems(launcher, launcherTarget,
+             {{"C:\\Program Files (x86)\\WeGame\\x64\\wegameui.exe", "WeGame UI"}}, key);
+-        Check(claimed.size() == 5 && claimed[2].running && claimed[4].kind == Kind::Running &&
++        Check(claimed.size() == 3 && claimed[2].running &&
+               claimed[2].runningProgram == "C:\\Program Files (x86)\\WeGame\\x64\\wegameui.exe",
+-              "pinned launcher claims its UI program from a subfolder");
++              "pinned launcher claims its UI program from a subfolder without duplicating it");
+         const auto sibling = DockItems(launcher, launcherTarget,
+             {{"C:\\Program Files (x86)\\WeGame\\other.exe", "Other"}}, key);
+         Check(sibling.size() == 5 && !sibling[2].running, "a program beside the target is a separate program");
+@@ -204,13 +213,16 @@ int main() {
+         Check(quiet.size() == 3 && quiet.back().kind == Kind::Pinned, "resident widgets alone add no running Lume or separator");
+         manager.lumeVisible = true;
+         const auto both = DockItemsFor(manager, targets, other, key, executable, true);
+-        Check(both.size() == 7 && both[2].kind == Kind::Lume && both.back().kind == Kind::Running &&
+-              MotionKey(both[2]) != MotionKey(both.back()), "fixed and running Lume have independent animation identities");
++        Check(both.size() == 6 && both[2].kind == Kind::Lume && both[2].running &&
++              both.back().kind == Kind::Running && both.back().name == "Editor" &&
++              std::none_of(both.begin(), both.end(), [&](const auto& item) {
++                  return item.kind == Kind::Running && key(item.path) == key(executable);
++              }), "visible Lume merges its running state without duplicating into the running section");
+         auto duplicate = other;
+         duplicate.push_back({"c:\\lume\\LUME.EXE", "Lume"});
+         Check(DockItemsFor(manager, targets, duplicate, key, executable, true).size() == both.size(),
+               "self entry is deduplicated by path key");
+-        Check(DockItemsFor(manager, targets, other, key, {}, true).size() == closed.size() + 1,
++        Check(DockItemsFor(manager, targets, other, key, {}, true).size() == both.size(),
+               "missing executable never creates a synthetic running entry");
+         Check(manager.lumePosition == 1 && manager.pinned == pinned, "manager visibility never changes stored pin order");
+     }
+@@ -284,15 +296,14 @@ int main() {
+             {launcherUi, "WeGame UI", false, 12}, {"C:\\Apps\\editor.exe", "Editor"},
+             {"C:\\Apps\\editor.exe", "Editor duplicate"}, {targets[1], "Music", true}};
+         const auto before = DockItemsFor(visibility, resolved, active, key, executable, true);
+-        Check(before.size() == 10 && before[5].kind == Kind::Separator &&
+-              before[6].name == "Chrome" && before[7].name == "WeGame UI" &&
+-              before[8].name == "Editor" && before[9].path == executable,
+-              "enabled running section preserves first-seen app order and the open manager");
++        Check(before.size() == 7 && before[2].kind == Kind::Lume && before[2].running &&
++              before[5].kind == Kind::Separator && before[6].kind == Kind::Running && before[6].name == "Editor",
++              "enabled running section merges pinned/Lume apps and keeps unpinned first-seen order");
+         visibility.runningPreview = true;
+         const auto previews = DockItemsFor(visibility, resolved, active, key, executable, true);
+-        Check(previews.size() == before.size() && previews[7].window == 12 && !before[7].window &&
+-              previews[3].running && !previews[3].window && MotionKey(previews[7]) == MotionKey(before[7]) &&
+-              Movable(previews[7]), "preview style keeps pinned icons, app grouping and drag identity");
++        Check(previews.size() == before.size() && previews[3].window == 12 && !before[3].window &&
++              previews[3].running && MotionKey(previews[6]) == MotionKey(before[6]) &&
++              Movable(previews[6]), "preview style keeps pinned icons, app grouping and drag identity");
+         const auto savedPins = visibility.pinned;
+         visibility.showRunning = false;
+         const auto hidden = DockItemsFor(visibility, resolved, active, key, executable, true);
+diff --git a/native-rebuild/tests/unit/dock_window_test.cpp b/native-rebuild/tests/unit/dock_window_test.cpp
+index b685f13..ba571ce 100644
+--- a/native-rebuild/tests/unit/dock_window_test.cpp
++++ b/native-rebuild/tests/unit/dock_window_test.cpp
+@@ -1026,6 +1026,35 @@ int main(int argc, char** argv) {
+     Check(movedInto == "C:\\Items\\a.txt|c1", "dropping an item on a collection moves it into the collection");
+     dropPad.Stop();
+ 
++    {   // Normal left-click activates; Shift+left-click and middle-click trigger launchNew.
++        const std::vector<Item> launchItems{
++            {Kind::Launchpad, {}, "Launchpad", false},
++            {Kind::Pinned, "C:/Apps/a.exe", "A", true, 0},
++            {Kind::Pinned, "C:/Apps/b.exe", "B", false, 1}};
++        std::vector<std::size_t> activated, launched;
++        DockWindowPorts launchPorts;
++        launchPorts.slotsName = L"Local\\Lume.Dock.LaunchNew.test." + std::to_wstring(GetCurrentProcessId());
++        launchPorts.activate = [&](std::size_t index) { activated.push_back(index); };
++        launchPorts.launchNew = [&](std::size_t index) { launched.push_back(index); };
++        DockWindow launchDock(GetModuleHandleW(nullptr), launchPorts);
++        Check(launchDock.Show(launchItems, false), "launch-new test Dock shows");
++        Pump(400);
++        const LPARAM icon1 = IconAt(launchDock, 1);
++        const LPARAM icon2 = IconAt(launchDock, 2);
++        SendMessageW(launchDock.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, icon1);
++        SendMessageW(launchDock.Handle(), WM_LBUTTONUP, 0, icon1);
++        SendMessageW(launchDock.Handle(), WM_LBUTTONDOWN, MK_LBUTTON | MK_SHIFT, icon1);
++        SendMessageW(launchDock.Handle(), WM_LBUTTONUP, MK_SHIFT, icon1);
++        SendMessageW(launchDock.Handle(), WM_MBUTTONDOWN, MK_MBUTTON, icon1);
++        SendMessageW(launchDock.Handle(), WM_MBUTTONUP, 0, icon1);
++        SendMessageW(launchDock.Handle(), WM_MBUTTONDOWN, MK_MBUTTON, icon1);
++        SendMessageW(launchDock.Handle(), WM_MBUTTONUP, 0, icon2);
++        Check(activated == std::vector<std::size_t>{1} &&
++              launched == (std::vector<std::size_t>{1, 1}),
++              "left-click activates while Shift+left and matching middle-click invoke launchNew");
++        launchDock.Stop();
++    }
++
+     CoUninitialize();
+     if (failures) return 1;
+     std::cout << "dock window passed\n";
