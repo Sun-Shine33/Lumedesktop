@@ -2,11 +2,13 @@
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/lume_resource.h"
 #include "platform/windows/webview_com_support.h"
+#include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/rounded_window_surface.h"
 #include "platform/windows/widget_ui/widget_snap_controller.h"
 #include "platform/windows/widget_ui/desktop_level.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
+#include "platform/windows/widget_ui/layered_surface.h"
 #include <gdiplus.h>
 #include "vendor/nlohmann/json.hpp"
 #include <WebView2.h>
@@ -16,6 +18,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <utility>
 #include <windowsx.h>
 
 namespace lume::platform::windows {
@@ -23,9 +26,11 @@ using namespace webview_detail;
 namespace {
 constexpr wchar_t kClass[] = L"LumeNotesWindow";
 constexpr wchar_t kStickyClass[] = L"LumeStickyNoteWindow";
+constexpr wchar_t kAcrylicClass[] = L"LumeNotesAcrylicSurface";
 constexpr int kContextMenu = -20;
 constexpr wchar_t kPageUrl[] = L"https://lume.local/notes.html";
 constexpr UINT kDeliver = WM_APP + 0x6e1;
+constexpr UINT kPaintAcrylic = WM_APP + 0x6e2;
 constexpr UINT_PTR kCloseTimer = 1;
 constexpr float kCornerRadius = 22.f;
 constexpr auto kWebView3Id = L"{A0D6DF20-3B92-416D-AA0C-437A9C727857}";
@@ -129,12 +134,18 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         POINT point{}; GetCursorPos(&point);
         Gdiplus::GdiplusStartupInput input; ULONG_PTR token = 0;
         if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return;
-        const auto command = LumeWidgetMenu::ShowNotes(hwnd, point, options.preferences.frosted, options.preferences.locked);
+        const auto command = LumeWidgetMenu::ShowNotes(hwnd, point, options.preferences.frosted,
+            options.preferences.locked, options.preferences.acrylic);
         Gdiplus::GdiplusShutdown(token);
         if (hwnd && !closing && options.menu) options.menu(command);
     }
     std::deque<std::wstring> inbox;
     WidgetMaterialRuntime material;
+    HWND acrylicWindow = nullptr;
+    std::unique_ptr<WidgetCanvas> acrylicCanvas;
+    WidgetBitmap acrylicBitmap;
+    LayeredSurface acrylicSurface;
+    bool acrylicReady = false, acrylicPending = false;
     WidgetSnapController snap;
     POINT moveCursor{};
     RECT moveOrigin{};
@@ -142,9 +153,89 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
     bool ready = false, closing = false, closeRequested = false;
     bool transparentHost = false, transparentView = false;
 
+    bool Acrylic() const { return Compact() && options.preferences.acrylic; }
+
+    void ReleaseAcrylic() {
+        if (!acrylicWindow) return;
+        ForgetAcrylicWindow(hwnd);
+        RemovePropW(acrylicWindow, lume::window_ids::DesktopCompanionOwnerProp);
+        DestroyWindow(std::exchange(acrylicWindow, nullptr));
+        acrylicSurface.Release();
+        acrylicCanvas.reset();
+        acrylicBitmap = {};
+        acrylicReady = false;
+    }
+
+    bool EnsureAcrylicWindow() {
+        if (acrylicWindow) return true;
+        const auto instance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(hwnd, GWLP_HINSTANCE));
+        WNDCLASSEXW cls{};
+        cls.cbSize = sizeof(cls);
+        cls.hInstance = instance;
+        cls.lpfnWndProc = DefWindowProcW;
+        cls.lpszClassName = kAcrylicClass;
+        if (!RegisterClassExW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+        acrylicWindow = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            kAcrylicClass, L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, instance, nullptr);
+        if (!acrylicWindow) return false;
+        if (!window_layer::Register(acrylicWindow, options.edit ? window_layer::Kind::Editor : window_layer::Kind::Desktop, hwnd)) {
+            DestroyWindow(std::exchange(acrylicWindow, nullptr));
+            return false;
+        }
+        SetPropW(acrylicWindow, lume::window_ids::DesktopCompanionOwnerProp, hwnd);
+        acrylicCanvas = std::make_unique<WidgetCanvas>();
+        return true;
+    }
+
+    void RequestAcrylicPaint() {
+        if (!hwnd || !Acrylic() || acrylicPending) return;
+        acrylicPending = PostMessageW(hwnd, kPaintAcrylic, 0, 0) != FALSE;
+    }
+
+    void PaintAcrylicSurface() {
+        acrylicPending = false;
+        if (!hwnd || closing || !Acrylic()) return;
+        bool presented = false;
+        if (transparentHost && transparentView && IsWindowVisible(hwnd) && !IsIconic(hwnd) &&
+            !window_layer::Suppressed(hwnd) && EnsureAcrylicWindow()) {
+            RECT bounds{};
+            POINT origin{};
+            const unsigned dpi = GetDpiForWindow(hwnd);
+            if (dpi && GetClientRect(hwnd, &bounds) && ClientToScreen(hwnd, &origin)) {
+                const float width = static_cast<float>(bounds.right - bounds.left) * 96 / dpi;
+                const float height = static_cast<float>(bounds.bottom - bounds.top) * 96 / dpi;
+                if (acrylicCanvas->Begin(width, height, dpi)) {
+                    PaintAcrylic(*acrylicCanvas, hwnd, glass_scope::Notes, {0, 0, width, height},
+                        kCornerRadius, &origin, 0, dpi);
+                    presented = acrylicCanvas->Finish(acrylicBitmap) &&
+                        acrylicSurface.Present(acrylicWindow, acrylicBitmap, &origin);
+                    if (presented && (!IsWindowVisible(acrylicWindow) || GetWindow(hwnd, GW_HWNDNEXT) != acrylicWindow)) {
+                        presented = SetWindowPos(acrylicWindow, hwnd, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW) != FALSE &&
+                            IsWindowVisible(acrylicWindow);
+                    }
+                }
+            }
+        }
+        if (!presented && acrylicWindow && IsWindowVisible(acrylicWindow)) ShowWindow(acrylicWindow, SW_HIDE);
+        if (acrylicReady != presented) {
+            acrylicReady = presented;
+            PostMaterialStatus();
+        }
+    }
+
     void UpdateMaterial() {
         if (!hwnd || closing || !transparentHost || !transparentView)
             return;
+        if (Acrylic()) {
+            if (material.State() != WidgetMaterialState::Detached) {
+                material.Detach();
+                PostMaterialStatus();
+            }
+            RequestAcrylicPaint();
+            return;
+        }
+        ReleaseAcrylic();
         LumeMaterialParameters p{};
         p.size = sizeof(p);
         p.owner = hwnd;
@@ -166,7 +257,8 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
     void PostMaterialStatus() {
         if (!ready || !view || closing)
             return;
-        const auto state = transparentHost && transparentView ? material.State() : WidgetMaterialState::TransparentFallback;
+        const auto state = Acrylic() ? acrylicReady ? WidgetMaterialState::Ready : WidgetMaterialState::TransparentFallback :
+                           transparentHost && transparentView ? material.State() : WidgetMaterialState::TransparentFallback;
         const wchar_t *status = state == WidgetMaterialState::Ready ? L"ready" :
                                 state == WidgetMaterialState::Starting ? L"starting" : L"fallback";
         const std::wstring json = std::wstring(L"{\"version\":1,\"type\":\"notes-material\",\"status\":\"") + status + L"\"}";
@@ -184,6 +276,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         closing = true;
         ready = false;
         snap.Clear();
+        ReleaseAcrylic();
         material.Detach();
         if (controller)
             controller->Close();
@@ -386,6 +479,7 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             // the full page or a note being edited.
             if (self->Compact() && !self->options.edit && GetForegroundWindow() != hwnd && IsWindowVisible(hwnd))
                 DesktopLevel(hwnd);
+            self->RequestAcrylicPaint();
             return 0;
         }
         switch (message) {
@@ -453,8 +547,13 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             return 0;
         case WM_DISPLAYCHANGE:
         case WM_SETTINGCHANGE:
+            if (self->Acrylic() && (message == WM_DISPLAYCHANGE || wparam == SPI_SETDESKWALLPAPER))
+                InvalidateAcrylicWallpaper();
             self->UpdateMaterial();
             return 0;
+        case WM_WINDOWPOSCHANGED:
+            self->RequestAcrylicPaint();
+            break;
         case WM_GETMINMAXINFO: {
             const auto dpi = GetDpiForWindow(hwnd);
             auto *info = reinterpret_cast<MINMAXINFO *>(lparam);
@@ -487,6 +586,10 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
         case LumeMaterialStatusChangedMessage:
             self->PostMaterialStatus();
             return 0;
+        case LumeAcrylicChangedMessage:
+        case kPaintAcrylic:
+            self->PaintAcrylicSurface();
+            return 0;
         case WM_CLOSE:
             if (self->ready) {
                 self->closeRequested = true;
@@ -513,8 +616,9 @@ struct NotesPageWindow::State : std::enable_shared_from_this<State> {
             return 0;
         }
         default:
-            return DefWindowProcW(hwnd, message, wparam, lparam);
+            break;
         }
+        return DefWindowProcW(hwnd, message, wparam, lparam);
     }
     void Post(const std::wstring &json) {
         if (closeRequested) {
@@ -611,6 +715,7 @@ bool NotesPageWindow::Open(HINSTANCE instance, MessageHandler onMessage, std::fu
     ShowWindow(hwnd, state->Compact() && !state->options.edit ? SW_SHOWNOACTIVATE : SW_SHOW);
     if (!state->Compact() || state->options.edit) SetForegroundWindow(hwnd);
     else DesktopLevel(hwnd);
+    state->RequestAcrylicPaint();
     return true;
 }
 void NotesPageWindow::RequestClose() {

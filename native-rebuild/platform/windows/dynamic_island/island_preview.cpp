@@ -1,4 +1,7 @@
 #include "platform/windows/dynamic_island/island_preview.h"
+#include "platform/windows/dynamic_island/island_shape_mask.h"
+#include "platform/windows/material/acrylic_background.h"
+#include "platform/windows/material/glass_scope.h"
 #include "material-shader-bytecode.h"
 #include <d3d11.h>
 #include <wincodec.h>
@@ -47,6 +50,8 @@ struct IslandPreviewRenderer::Impl {
     ComPtr<ID3D11Buffer> constants;ComPtr<ID3D11SamplerState> sampler;ComPtr<ID3D11RasterizerState> rasterizer;
     ComPtr<ID3D11Texture2D> target,staging,source;ComPtr<ID3D11RenderTargetView> view;ComPtr<ID3D11ShaderResourceView> sourceView;
     std::wstring path;std::filesystem::file_time_type stamp{};WidgetBitmap background;
+    std::shared_ptr<const AcrylicPreviewBackdrop> acrylicBackdrop;
+    IslandShapeMask acrylicMask;
     bool Ready() {
         if(vertex)return true;
         auto hr=D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_HARDWARE,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
@@ -74,6 +79,7 @@ struct IslandPreviewRenderer::Impl {
         std::error_code ec;const auto modified=value.empty()?std::filesystem::file_time_type{}:std::filesystem::last_write_time(value,ec);
         if(!background.pixels.empty()&&path==value&&stamp==modified)return true;
         background=Background(value);path=value;stamp=modified;
+        acrylicBackdrop.reset();
         sourceView.Reset();source.Reset();return !background.pixels.empty();
     }
     WidgetBitmap Material(const IslandPreviewFrame& fg,const IslandDisplay& display,unsigned left,unsigned top) {
@@ -115,9 +121,21 @@ WidgetBitmap IslandPreviewRenderer::Render(const IslandPreviewFrame& fg,const Is
         for(unsigned shift:{0u,8u,16u})p|=std::min(255u,((src>>shift)&255)+(((dst>>shift)&255)*inverse+127)/255)<<shift;
         return p;
     };
-    if(display.material!=IslandMaterial::None) {
+    if(display.material==IslandMaterial::Liquid||display.material==IslandMaterial::Frosted) {
         const auto glass=impl_->Material(fg,display,left,top);if(glass.pixels.empty())return {};
         for(std::size_t i=0;i<output.pixels.size();++i)output.pixels[i]=over(glass.pixels[i],output.pixels[i]);
+    } else if(display.material==IslandMaterial::Acrylic) {
+        if(!impl_->acrylicBackdrop)impl_->acrylicBackdrop=PrepareAcrylicPreview(impl_->background);
+        if(!impl_->acrylicBackdrop)return {};
+        const RECT bounds{static_cast<LONG>(left),static_cast<LONG>(top),
+            static_cast<LONG>(left+fg.width),static_cast<LONG>(top+fg.height)};
+        auto pane=RenderAcrylicPreview(*impl_->acrylicBackdrop,glass_scope::DynamicIsland,bounds,fg.shapeMix>0?0:fg.cornerRadius);
+        if(pane.pixels.empty()||(fg.shapeMix>0&&!impl_->acrylicMask.Apply(pane,static_cast<float>(fg.width),
+            static_cast<float>(fg.height),fg.cornerRadius,fg.shapeMix,fg.contentScale)))return {};
+        for(unsigned y=0;y<pane.height;++y)for(unsigned x=0;x<pane.width;++x){
+            const auto at=std::size_t(y+top)*Width+left+x;
+            output.pixels[at]=over(pane.pixels[std::size_t(y)*pane.width+x],output.pixels[at]);
+        }
     }
     for(unsigned y=0;y<fg.height&&y+top<Height;++y)for(unsigned x=0;x<fg.width;++x){
         const auto at=std::size_t(y+top)*Width+left+x;

@@ -12,7 +12,7 @@ WeatherTipText WeatherTips(const WeatherReading& reading,const weather::LocalTim
     tips[8]=WeatherStatus(reading);
     if(!reading.snapshot)return tips;
     const auto& data=*reading.snapshot;
-    tips[0]=WeatherText(data.cityName)+(data.cityId=="auto"?L" · 自动定位":L"")+L"\n"+WeatherText(data.condition)+L"\n"+
+    tips[0]=WeatherText(data.cityName)+(data.approximateLocation?L" · IP 估算":data.cityId=="auto"?L" · 自动定位":L"")+L"\n"+WeatherText(data.condition)+L"\n"+
         (data.remainingDay?L"今日余下时段高低温（逐小时预报估算，不含此前实测温度）":L"今日最高 / 最低温");
     const auto time=[&](weather::Millis millis){
         const auto result=local?local(millis,data.timezone):std::nullopt;

@@ -268,20 +268,26 @@ public:
     // Publish the initializing lease before entering WGC, so unrelated HWNDs
     // and the UI statistics path never wait behind capture startup.
     lock.unlock();
+    const char* stage = "CreateForWindow";
     try {
       auto interop = winrt::get_activation_factory<Item, IGraphicsCaptureItemInterop>();
       winrt::check_hresult(interop->CreateForWindow(hwnd, winrt::guid_of<Item>(), winrt::put_abi(capture->item)));
+      stage = "ItemSize";
       capture->size = capture->item.Size();
       if (capture->size.Width <= 0 || capture->size.Height <= 0) {
         capture->retryAfter=GetTickCount64()+1000;capture->failed=true;return capture;
       }
+      stage = "FramePool";
       capture->pool = Pool::CreateFreeThreaded(graphics->winDevice,
           winrt::Windows::Graphics::DirectX::DirectXPixelFormat::B8G8R8A8UIntNormalized,
           2, capture->size);
+      stage = "CaptureSession";
       capture->session = capture->pool.CreateCaptureSession(capture->item);
+      stage = "FrameHandler";
       capture->frameArrived = capture->pool.FrameArrived([notifications = capture->notifications](const Pool&, const auto&) {
         notifications->Notify();
       });
+      stage = "CaptureStart";
       capture->session.IsCursorCaptureEnabled(false);
       lume_glass::StartMaterialCapture(capture->session,
           [] { return lume_glass::MaterialCaptureAccessStatus(true); },
@@ -294,8 +300,12 @@ public:
     } catch (const winrt::hresult_error& error) {
       capture->retryAfter = GetTickCount64() + 1000;
       capture->failed = true;
+      char detail[192]{};
+      std::snprintf(detail, sizeof(detail), "stage=%s class=%s noRedirection=%u",
+          stage, capture->targetClass,
+          (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_NOREDIRECTIONBITMAP) ? 1u : 0u);
+      lume::platform::windows::material_diagnostics::Write("WindowCapture", error.code(), detail);
       lume_glass::StopOnPersistentCaptureFailure(error.code());
-      LogNative("WindowCapture", error.code());
       return capture;
     } catch (...) {
       capture->retryAfter=GetTickCount64()+1000;capture->failed=true;

@@ -85,7 +85,7 @@ struct IslandTodoSource {
     std::function<std::optional<IslandTodo>(const std::string&)> find;
 };
 // None keeps the classic opaque black capsule.
-enum class IslandMaterial { None, Liquid, Frosted };
+enum class IslandMaterial { None, Liquid, Frosted, Acrylic };
 enum class IslandAnimationSpeed { Slow, Normal, Fast };
 enum class IslandBounce { Subtle, Normal, Bouncy };
 inline unsigned SnapIslandHoverDelay(unsigned ms) { return ms<100?100:ms>1000?1000:((ms+25)/50)*50; }
@@ -121,9 +121,11 @@ struct IslandDisplay {
     unsigned countdownTextAlpha = 255;
     unsigned countdownBackgroundAlpha = 255;
     unsigned countdownSolidAlpha = 255;
+    std::wstring screenIdentity; // Explicit screen choices survive Windows renumbering.
 };
 inline bool operator==(const IslandDisplay& a, const IslandDisplay& b) {
-    return a.expandedWidgets==b.expandedWidgets&&a.screen==b.screen&&a.leftWidget==b.leftWidget&&a.rightWidget==b.rightWidget&&a.hideFullscreen == b.hideFullscreen && a.topmost == b.topmost &&
+    return a.expandedWidgets==b.expandedWidgets&&a.screen==b.screen&&a.screenIdentity==b.screenIdentity&&
+           a.leftWidget==b.leftWidget&&a.rightWidget==b.rightWidget&&a.hideFullscreen == b.hideFullscreen && a.topmost == b.topmost &&
            a.hoverExpand == b.hoverExpand && a.hoverDelayMs == b.hoverDelayMs &&
            a.animationSpeed == b.animationSpeed && a.bounce == b.bounce && a.size == b.size && a.material == b.material &&
            a.autoHide == b.autoHide && a.autoPopupEnabled == b.autoPopupEnabled &&
@@ -141,6 +143,7 @@ struct IslandPreviewFrame {
     unsigned width=0,height=0;
     float cornerRadius=0;
     float shapeMix=0,topOffset=0;
+    float contentScale=1;
     bool animating=false;
     std::uint32_t accent=0;
 };

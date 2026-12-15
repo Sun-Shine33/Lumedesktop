@@ -5,7 +5,7 @@
 #error OutputDir must be supplied by package-original-pages.ps1
 #endif
 #ifndef OutputBaseFilename
-#define OutputBaseFilename "LumeSetup-1.1.6"
+#define OutputBaseFilename "LumeSetup-1.1.7"
 #endif
 #ifndef IconFile
 #error IconFile must be supplied by package-original-pages.ps1
@@ -38,7 +38,7 @@ SignToolRetryCount=1
 #endif
 AppId={{8B29B016-65A4-4F35-8F0A-F6D7B9C10101}
 AppName=Lume
-AppVersion=1.1.6
+AppVersion=1.1.7
 AppPublisher=Lume
 AppPublisherURL=https://lumedesktop.com/
 AppSupportURL=https://lumedesktop.com/
@@ -74,11 +74,11 @@ CloseApplications=no
 RestartApplications=no
 LanguageDetectionMethod=uilanguage
 ShowLanguageDialog=yes
-VersionInfoVersion=1.1.6
+VersionInfoVersion=1.1.7
 VersionInfoCompany=Lume
 VersionInfoDescription=Lume Setup
 VersionInfoProductName=Lume
-VersionInfoProductVersion=1.1.6
+VersionInfoProductVersion=1.1.7
 
 [Languages]
 Name: "chinesesimp"; MessagesFile: "{#SourcePath}\installer-languages\ChineseSimplified.isl"
@@ -87,8 +87,8 @@ Name: "chinesesimp"; MessagesFile: "{#SourcePath}\installer-languages\ChineseSim
 ; Downloaded wallpapers live beside the program. Lume runs as the signed-in user,
 ; so that user must be able to write here; uninstalling keeps the library.
 Name: "{app}\Wallpapers"; Permissions: users-modify; Flags: uninsneveruninstall
-; Account, to-dos, music library and settings live here by default. Same rule:
-; the signed-in user writes it and an uninstall keeps it.
+; Default settings and to-dos for a new profile. Keep data across upgrades
+; and uninstall. Windows sign-in storage stays in its original location.
 Name: "{app}\Data"; Permissions: users-modify; Flags: uninsneveruninstall
 
 [Files]
@@ -109,11 +109,6 @@ Source: "{#SourceDir}\Assets\StoreLogo.png"; DestDir: "{app}\Assets"; Flags: ign
 #if FileExists(SourceDir + "\LumeGlass.dll")
 Source: "{#SourceDir}\LumeGlass.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LumeGlass.NOTICE"; DestDir: "{app}"; Flags: ignoreversion
-#endif
-Source: "{#SourceDir}\LumeMusicHost.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#SourceDir}\music-runtime.json"; DestDir: "{app}"; Flags: ignoreversion
-#if DirExists(SourceDir + "\music-runtime")
-Source: "{#SourceDir}\music-runtime\*"; DestDir: "{app}\music-runtime"; Flags: ignoreversion recursesubdirs createallsubdirs
 #endif
 Source: "{#SourceDir}\LumeIconHost.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\LumeMinimizeHost32.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -180,6 +175,7 @@ function IsVerifiedLumeStart: Boolean; forward;
 
 #include "installer_shutdown.iss"
 #include "installer_ui_integrity.iss"
+#include "installer_retired_music.iss"
 
 var InstallPreparedForLaunch: Boolean;
 
@@ -228,6 +224,7 @@ procedure PrepareInstalledLume;
 begin
   InstallPreparedForLaunch := False;
   VerifyAllInstalledUi;
+  RemoveRetiredMusicRuntime;
   RegisterSignedNotificationIdentity;
   InstallPreparedForLaunch := True;
 end;

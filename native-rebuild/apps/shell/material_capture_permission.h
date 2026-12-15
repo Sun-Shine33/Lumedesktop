@@ -28,6 +28,15 @@ inline bool IsGlassMaterialSelection(ui::PageCommand command) noexcept {
 }
 inline bool IsMaterialSelection(ui::PageCommand command) noexcept {
     using C = ui::PageCommand;
+    switch (command) {
+    case C::CalendarAcrylic: case C::TodayTodoAcrylic: case C::ClockMaterialAcrylic:
+    case C::WeatherAcrylic: case C::PerformanceAcrylic: case C::AlmanacAcrylic:
+    case C::OrganizerAcrylic: case C::PomodoroAcrylic: case C::CountdownAcrylic:
+    case C::MomentsAcrylic: case C::DockAcrylic: case C::IslandMaterialAcrylic:
+    case C::RadialAcrylic:
+        return true;
+    default: break;
+    }
     return IsGlassMaterialSelection(command) || command == C::CalendarSolid ||
         command == C::TodayTodoSolid || command == C::DockNoMaterial || command == C::IslandMaterialNone ||
         command == C::CalendarMaterialNone || command == C::PerformanceMaterialNone || command == C::AlmanacMaterialNone ||

@@ -25,6 +25,7 @@ void Mapping() {
         {L"v1|calendar|theme|spacious",A::SelectTheme,0}, {L"v1|calendar|theme|split",A::SelectTheme,1},
         {L"v1|calendar|theme|island",A::SelectTheme,3},
         {L"v1|calendar|material|liquid-glass",A::Material,0}, {L"v1|calendar|material|frosted-glass",A::Material,1},
+        {L"v1|calendar|material|acrylic",A::Material,static_cast<int>(calendar::Material::Acrylic)},
         {L"v1|calendar|reset",A::Reset,0}}) {
         auto action=ui::CalendarActionForPage(ui::ParsePageCommand(c.wire));
         Expect(action && action->type==c.type && action->value==c.value,"exact calendar domain action");
@@ -52,8 +53,10 @@ void State() {
     Contains(islandState,L"\"panelColor\":\"#000000\"");
     Expect(islandController.Handle({calendar::ActionType::Material,static_cast<int>(calendar::Material::LiquidGlass)}),"island accepts glass");
     Contains(ui::CalendarPageState(islandController),L"\"material\":\"liquid-glass\"");
+    Expect(islandController.Handle({calendar::ActionType::Material,static_cast<int>(calendar::Material::Acrylic)}),"island accepts acrylic");
+    Contains(ui::CalendarPageState(islandController),L"\"material\":\"acrylic\"");
     Expect(islandController.Handle({calendar::ActionType::SelectTheme,static_cast<int>(calendar::Theme::Spacious)}),"switch to spacious");
-    Contains(ui::CalendarPageState(islandController),L"\"material\":\"solid\"");
+    Contains(ui::CalendarPageState(islandController),L"\"material\":\"liquid-glass\"");
     Contains(ui::CalendarPageState(controller,calendar::LoadStatus::Failed),L"\"error\":\"load\"");
     Expect(controller.Handle({calendar::ActionType::Enable,1}),"enable succeeds");
     const auto applied=ui::CalendarPageState(controller,calendar::LoadStatus::Loaded,ui::CalendarPageResult::Applied);

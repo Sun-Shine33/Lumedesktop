@@ -244,6 +244,19 @@ void SubtractiveShadow(Renderer& renderer){
         "each channel loses 23 at the shadow peak, "+Text(peak));
 }
 
+void DockOuterShadow(Renderer& renderer){
+    auto parameters=Parameters(1.0f);
+    const Image wallpaper(kSize*kSize, Pixel{200,100,50,255});
+    const auto regular=renderer.Render(wallpaper,parameters);
+    parameters.controls.edge2[3]=1.f;
+    const auto dock=renderer.Render(wallpaper,parameters);
+    const auto shadow=At(dock,kMiddleX,kBottom+9);
+    Expect(shadow.alpha>0 && shadow.red==0 && shadow.green==0 && shadow.blue==0,
+        "Dock shadow carries no wallpaper color over a different foreground, "+Text(shadow));
+    Expect(Text(At(dock,kMiddleX,kMiddleY))==Text(At(regular,kMiddleX,kMiddleY)),
+        "neutral outer shadow preserves refraction inside the Dock");
+}
+
 // A steep horizontal ramp at the left edge: refraction pulls in brighter pixels
 // from further inside, red furthest and blue least (dispersion).
 void RefractionAndDispersion(Renderer& renderer){
@@ -527,6 +540,7 @@ int main(int argc,char** argv){
         RefractionAndDispersion(renderer);
         HighDpiShadow(renderer);
         SubtractiveShadow(renderer);
+        DockOuterShadow(renderer);
         SquareDiagonals(renderer);
         Controls(renderer);
         OtherOutlines(renderer);

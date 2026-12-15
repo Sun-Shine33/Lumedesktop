@@ -240,6 +240,15 @@ int main(int argc,char** argv){try{
   isolated.fail=false;multi.SetMaterialSelectionHandler({});
   multi.HandlePage(ui::PageCommand::TodayTodoSolid);
   Check(multi.Snapshot().solid&&multiStore.Load("multi.instance-1.json").value.solid,"page material commands still apply to every checklist");
+  const auto picked=multi.HandlePage(ui::PageCommand::TodayTodoInstanceLast);
+  Check(picked&&picked->find(L"\"instance\":1")!=std::wstring::npos,"out-of-range selection leaves the first checklist selected");
+  const auto second=static_cast<ui::PageCommand>(static_cast<int>(ui::PageCommand::TodayTodoInstanceFirst)+1);
+  const auto chosen=multi.HandlePage(second);
+  Check(chosen&&chosen->find(L"\"instance\":2")!=std::wstring::npos,"select the second checklist");
+  const auto acrylic=multi.HandlePage(ui::PageCommand::TodayTodoAcrylic);
+  Check(acrylic&&acrylic->find(L"\"material\":\"acrylic\"")!=std::wstring::npos&&
+      multi.Snapshot().solid&&multiStore.Load("multi.instance-1.json").value.acrylic,
+      "Acrylic changes only the selected checklist and survives storage");
   multi.Shutdown();Check(!multi.HandleMaterialSelection(ui::PageCommand::TodayTodoSolid,rootHandle),"destroyed checklist source cannot be replayed");
  }
  if(background)DestroyWindow(background);

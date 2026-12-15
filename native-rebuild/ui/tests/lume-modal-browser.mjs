@@ -14,7 +14,7 @@ const output = path.resolve(process.argv[3]);
 fs.mkdirSync(output, {recursive: true});
 function installFixture(initialSettings = {}) {
   const listeners = new Set(), commands = [];
-  let settings = {version:1,type:"app-settings-state",revision:1,language:"zh-CN",balancedMode:true,
+  let settings = {version:1,type:"app-settings-state",revision:1,language:"zh-CN",performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},
     autostart:false,busy:false,error:"",update:{status:"current",version:"1.1.6",progress:0},...initialSettings};
   let account = {version:1,type:"account-state",revision:1,status:"signed-out",busy:false,error:"",profile:null};
   let wallpaperRevision=0;

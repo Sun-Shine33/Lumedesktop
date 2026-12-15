@@ -10,6 +10,9 @@ test('playback failures distinguish platform refusals, network and preview permi
     assert.doesNotMatch(musicPlaybackError(error),/会员|下架/);
   assert.match(musicPlaybackError('music-source-preview-only'),/试听/);
   assert.match(musicPlaybackError('music-source-entitlement'),/权限/);
+  assert.match(musicPlaybackError('music-source-not-playable'),/未返回可播放音源/);
+  assert.match(musicPlaybackError('music-source-protected-audio'),/受保护/);
+  assert.doesNotMatch(musicPlaybackError('music-source-unsupported'),/受保护/);
 });
 
 const qualities=['standard','high','lossless','hires'];

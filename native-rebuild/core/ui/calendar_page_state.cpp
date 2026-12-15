@@ -14,6 +14,7 @@ std::optional<calendar::Action> CalendarActionForPage(PageCommand command) {
     case PageCommand::CalendarCountdown: return calendar::Action{A::SelectTheme,static_cast<int>(calendar::Theme::Countdown)};
     case PageCommand::CalendarRemaining: return calendar::Action{A::SelectTheme,static_cast<int>(calendar::Theme::Remaining)};
     case PageCommand::CalendarLiquidGlass: return calendar::Action{A::Material,static_cast<int>(calendar::Material::LiquidGlass)};
+    case PageCommand::CalendarAcrylic: return calendar::Action{A::Material,static_cast<int>(calendar::Material::Acrylic)};
     case PageCommand::CalendarFrostedGlass: return calendar::Action{A::Material,static_cast<int>(calendar::Material::FrostedGlass)};
     case PageCommand::CalendarSolid: return calendar::Action{A::Material,static_cast<int>(calendar::Material::Solid)};
     case PageCommand::CalendarMaterialNone: return calendar::Action{A::Material,static_cast<int>(calendar::Material::None)};
@@ -24,6 +25,7 @@ std::optional<calendar::Action> CalendarActionForPage(PageCommand command) {
 std::wstring CalendarPageState(const calendar::CalendarController& controller,
     calendar::LoadStatus loadStatus,CalendarPageResult result) {
     const auto& p = controller.Snapshot();
+    const auto* bounds = p.Active();
     const auto boolean = [](bool value) { return value ? L"true" : L"false"; };
     const auto rgba = [](calendar::Rgba value,calendar::Rgba fallback) {
         const auto color=calendar::FormatRgba(calendar::ValidRgba(value)?value:fallback);
@@ -57,10 +59,12 @@ std::wstring CalendarPageState(const calendar::CalendarController& controller,
     // Every string comes from a fixed enum or validated hexadecimal formatter.
     return std::wstring(L"{\"version\":1,\"type\":\"calendar-settings\",\"calendar\":{\"enabled\":") + boolean(p.enabled) +
         L",\"theme\":\"" + [&]{const auto name=calendar::ThemeName(p.theme);return std::wstring(name.begin(),name.end());}() +
-        L"\",\"material\":\"" + (p.MaterialChoice()==calendar::Material::None?L"none":p.MaterialChoice()==calendar::Material::FrostedGlass?L"frosted-glass":p.MaterialChoice()==calendar::Material::Solid?L"solid":L"liquid-glass") +
+        L"\",\"material\":\"" + (p.MaterialChoice()==calendar::Material::None?L"none":p.MaterialChoice()==calendar::Material::FrostedGlass?L"frosted-glass":p.MaterialChoice()==calendar::Material::Solid?L"solid":p.MaterialChoice()==calendar::Material::Acrylic?L"acrylic":L"liquid-glass") +
         L"\",\"textColor\":\"" + rgba(p.TextColor(),{0xffffff,255}) + L"\",\"highlightColor\":\"" + rgba(p.HighlightColor(),{0x0a84ff,255}) +
         L"\",\"panelColor\":\"" + rgba(p.PanelColor(),{0x2c2c2e,255}) +
-        L"\",\"locked\":" + boolean(p.locked) + L",\"running\":" + boolean(controller.Running()) +
+        L"\",\"width\":" + std::to_wstring(bounds ? bounds->width : calendar::kCompactWidth) +
+        L",\"height\":" + std::to_wstring(bounds ? bounds->height : calendar::kCompactHeight) +
+        L",\"locked\":" + boolean(p.locked) + L",\"running\":" + boolean(controller.Running()) +
         L"},\"saved\":" + boolean(saved) + L",\"error\":\"" + error +
         L"\",\"materialStatus\":\"transparent-fallback\",\"loadStatus\":\"" + load + L"\",\"result\":\"" + outcome + L"\"}";
 }

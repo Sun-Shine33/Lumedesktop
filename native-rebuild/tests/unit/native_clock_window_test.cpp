@@ -3,6 +3,7 @@
 #include "platform/windows/clock/clock_window_bounds.h"
 #include "platform/windows/calendar/native_calendar_window.h"
 #include "platform/windows/widget_ui/widget_snap_protocol.h"
+#include "platform/windows/widget_ui/widget_corner.h"
 #include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
 #include "platform/windows/widget_ui/LumeWidgetPositionEditor.h"
 #include "platform/windows/lume_window_ids.h"
@@ -178,18 +179,174 @@ void LegacyClockSizeRegression() {
             "a saved clock keeps its chosen scale at 150 percent display DPI");
     }
 }
+void ClockResizeRegression() {
+    using namespace lume;
+    using namespace lume::platform::windows;
+    clock::Appearance appearance;
+    appearance.x=GetSystemMetrics(SM_XVIRTUALSCREEN)+100;
+    appearance.y=GetSystemMetrics(SM_YVIRTUALSCREEN)+100;
+    auto style=clock::Style::DigitalCard;
+    unsigned saves=0;
+    NativeClockWindow* clockWindow=nullptr;
+    NativeClockWindow window(GetModuleHandleW(nullptr),[&](clock::Action action){
+        if(clock::IsCard(style)) {
+            Check(action.type==clock::ActionType::Bounds,"card sends a single bounds action");
+            appearance.x=action.value;
+            appearance.y=action.secondary;
+            appearance.width=action.width;
+            appearance.height=action.height;
+        } else {
+            if(action.type==clock::ActionType::ScaleAndPosition) {
+                appearance.x=action.value;
+                appearance.y=action.secondary;
+                appearance.scale=action.scale;
+            } else {
+                Check(action.type==clock::ActionType::Scale,"strip sends a scale action");
+                appearance.scale=action.value;
+            }
+        }
+        ++saves;
+        Check(clockWindow->Configure(style,appearance),"apply saved clock geometry");
+    });
+    clockWindow=&window;
+    Check(window.Configure(style,appearance)&&window.Start(),"start clock for resize");
+    const HWND hwnd=window.Handle();
+    const auto px=[&](int dip){return MulDiv(dip,GetDpiForWindow(hwnd),96);};
+    const auto bounds=[&] {
+        RECT r{};
+        Check(GetWindowRect(hwnd,&r)!=FALSE,"read clock bounds");
+        return r;
+    };
+    const auto input=[&](UINT message,POINT screen) {
+        ScreenToClient(hwnd,&screen);
+        SendMessageW(hwnd,message,message==WM_LBUTTONUP ? 0 : MK_LBUTTON,MAKELPARAM(screen.x,screen.y));
+    };
+    const auto origin=appearance;
+    struct Drag {clock::Style style; int horizontal,vertical;};
+    const Drag cases[]{
+        {clock::Style::DigitalCard,1,0},{clock::Style::AnalogClassic,-1,0},
+        {clock::Style::AnalogMinimal,0,-1},{clock::Style::AnalogSquare,0,1},
+        {clock::Style::CityCard,-1,-1},{clock::Style::AnalogSquare,-1,1},
+        {clock::Style::DigitalCard,1,-1},{clock::Style::DigitalCard,1,1}
+    };
+    for(const auto& drag:cases) {
+        appearance=origin;
+        style=drag.style;
+        Check(window.Configure(style,appearance),"configure clock card for edge test");
+        const auto start=bounds();
+        const LONG inset=px(drag.horizontal&&drag.vertical ? 14 : 3);
+        const POINT down{drag.horizontal<0 ? start.left+inset : drag.horizontal>0 ? start.right-inset : (start.left+start.right)/2,
+                         drag.vertical<0 ? start.top+inset : drag.vertical>0 ? start.bottom-inset : (start.top+start.bottom)/2};
+        Check(WindowFromPoint(down)==hwnd,"visible edge or rounded corner receives mouse input");
+        const auto previousSaves=saves;
+        input(WM_LBUTTONDOWN,down);
+        Check(GetCapture()==hwnd,"clock captures edge or corner");
+        const POINT end{down.x+px(drag.horizontal*48),down.y+px(drag.vertical*24)};
+        input(WM_MOUSEMOVE,end);
+        const auto preview=bounds();
+        Check(saves==previousSaves &&
+              (drag.horizontal<0 ? preview.right==start.right : preview.left==start.left) &&
+              (drag.vertical<0 ? preview.bottom==start.bottom : preview.top==start.top),
+              "preview anchors opposite edges without saving");
+        Check((drag.horizontal ? preview.right-preview.left>start.right-start.left : preview.right-preview.left==start.right-start.left) &&
+              (drag.vertical ? preview.bottom-preview.top>start.bottom-start.top : preview.bottom-preview.top==start.bottom-start.top),
+              "card edges change only their own axes");
+        input(WM_LBUTTONUP,end);
+        const auto saved=bounds();
+        Check(GetCapture()!=hwnd&&saves==previousSaves+1&&EqualRect(&saved,&preview)&&
+              appearance.width==190+(drag.horizontal?48:0)&&appearance.height==190+(drag.vertical?24:0)&&
+              appearance.x==preview.left&&appearance.y==preview.top&&appearance.scale==100,
+              "release stores independent DIP dimensions and screen position once");
+    }
+    const auto saved=bounds();
+    const auto previousSaves=saves;
+    const POINT leftEdge{saved.left+px(3),(saved.top+saved.bottom)/2};
+    input(WM_LBUTTONDOWN,leftEdge);
+    input(WM_MOUSEMOVE,{leftEdge.x-px(40),leftEdge.y});
+    SendMessageW(hwnd,WM_CANCELMODE,0,0);
+    auto cancelled=bounds();
+    Check(GetCapture()!=hwnd&&saves==previousSaves&&EqualRect(&saved,&cancelled),"cancel restores anchored position and size");
+    appearance.locked=true;
+    Check(window.Configure(style,appearance),"lock resized card");
+    input(WM_LBUTTONDOWN,leftEdge);
+    input(WM_MOUSEMOVE,{leftEdge.x-px(40),leftEdge.y});
+    input(WM_LBUTTONUP,leftEdge);
+    const auto locked=bounds();
+    Check(GetCapture()!=hwnd&&saves==previousSaves&&EqualRect(&saved,&locked),"locked card ignores edge gestures");
+
+    appearance=origin;
+    style=clock::Style::Welfare;
+    Check(window.Configure(style,appearance),"configure strip for proportional scaling");
+    const auto strip=bounds();
+    const POINT corner{strip.right-px(14),strip.bottom-px(14)};
+    input(WM_LBUTTONDOWN,corner);
+    const POINT outward{corner.x+(strip.right-strip.left)/2,corner.y+(strip.bottom-strip.top)/2};
+    input(WM_MOUSEMOVE,outward);
+    input(WM_LBUTTONUP,outward);
+    Check(appearance.scale==150&&saves==previousSaves+1,"strip keeps proportional corner scaling");
+
+    struct StripDrag {clock::Style style; int horizontal,vertical;};
+    const StripDrag stripDrags[]{
+        {clock::Style::Welfare,1,0},
+        {clock::Style::Mond,-1,0},
+        {clock::Style::InsideDream,0,-1},
+        {clock::Style::Simple,0,1},
+        {clock::Style::LargeDate,-1,1}
+    };
+    for(const auto& drag:stripDrags) {
+        appearance=origin;
+        style=drag.style;
+        Check(window.Configure(style,appearance),"configure strip for edge resize");
+        const auto start=bounds();
+        const LONG inset=px(drag.horizontal&&drag.vertical ? 14 : 3);
+        const POINT down{drag.horizontal<0 ? start.left+inset : drag.horizontal>0 ? start.right-inset : (start.left+start.right)/2,
+                         drag.vertical<0 ? start.top+inset : drag.vertical>0 ? start.bottom-inset : (start.top+start.bottom)/2};
+        Check(WindowFromPoint(down)==hwnd,"strip edge receives mouse input");
+        const auto before=saves;
+        input(WM_LBUTTONDOWN,down);
+        Check(GetCapture()==hwnd,"strip edge captures resize");
+        const POINT end{down.x+px(drag.horizontal*48),down.y+px(drag.vertical*24)};
+        input(WM_MOUSEMOVE,end);
+        const auto preview=bounds();
+        Check(saves==before && preview.right-preview.left>start.right-start.left &&
+              preview.bottom-preview.top>start.bottom-start.top &&
+              (drag.horizontal<0 ? preview.right==start.right : preview.left==start.left) &&
+              (drag.vertical<0 ? preview.bottom==start.bottom : preview.top==start.top),
+              "strip edge previews proportional resize with the opposite edge anchored");
+        input(WM_LBUTTONUP,end);
+        const auto savedStrip=bounds();
+        Check(saves==before+1 && appearance.scale>origin.scale && EqualRect(&savedStrip,&preview),
+              "strip edge commits proportional scale once");
+    }
+}
+
 void CardMaterialRegression() {
     using namespace lume;
     using namespace lume::platform::windows;
     ClockRenderer renderer;
     SYSTEMTIME time{2026,11,4,26,19,10,58,0};
+    for (const auto style:{clock::Style::Welfare,clock::Style::Mond,clock::Style::InsideDream,
+                           clock::Style::Simple,clock::Style::LargeDate,clock::Style::AnalogClassic,
+                           clock::Style::DigitalCard,clock::Style::AnalogMinimal,clock::Style::AnalogSquare,
+                           clock::Style::CityCard}) {
+        clock::Appearance bareLook,glassLook;
+        glassLook.material=clock::kMaterialFrosted;
+        ClockBitmap bare,glassFallback;
+        Check(renderer.Render(style,bareLook,time,96,bare,true),"render transparent clock baseline with hit surface");
+        Check(renderer.Render(style,glassLook,time,96,glassFallback,true) && glassFallback.panel,
+              "render clock with unavailable glass and retain its material hit surface");
+        Check(glassFallback.pixels==bare.pixels,
+              "unavailable clock glass leaves a transparent background without hiding clock artwork");
+        Check(std::count_if(glassFallback.pixels.begin(),glassFallback.pixels.end(),
+                            [](auto pixel){return (pixel>>24)>1;})>100,
+              "clock artwork remains visible over the transparent material fallback");
+    }
     for (const auto style:{clock::Style::AnalogClassic,clock::Style::DigitalCard,clock::Style::AnalogMinimal,
                            clock::Style::AnalogSquare,clock::Style::CityCard}) {
         clock::Appearance look;
         look.material=clock::kMaterialNone;
         ClockBitmap bare,glass;
-        // Even a pending fallback repaint must not restore the body of a bare card.
-        Check(renderer.Render(style,look,time,96,bare,true) && !bare.panel,"bare clock card never paints a fallback panel");
+        Check(renderer.Render(style,look,time,96,bare) && !bare.panel,"bare clock card never paints a material panel");
         look.material=clock::kMaterialFrosted;
         Check(renderer.Render(style,look,time,96,glass) && glass.panel,"glass clock retains the rounded hit surface");
         Check(bare.width==glass.width && bare.height==glass.height,"material switch preserves the clock size");
@@ -200,7 +357,43 @@ void CardMaterialRegression() {
             if ((bare.pixels[n]>>24)>1) ++foreground;
         }
         Check(cleared>bare.pixels.size()/2 && foreground>100,"bare clock shows the dial over a clear background");
+
+        // A longer edge should add space on both sides of the same dial.
+        // Compare the foreground silhouette at 150% display scale.
+        look.material=clock::kMaterialNone;
+        Check(renderer.Render(style,look,time,144,bare),"render reference square card");
+        for (const bool wide : {true,false}) {
+            look.width=wide ? 310 : 190;
+            look.height=wide ? 190 : 310;
+            ClockBitmap stretched;
+            Check(renderer.Render(style,look,time,144,stretched,true),"render non-square interactive card");
+            Check(stretched.width==(wide ? 465u : 285u) && stretched.height==(wide ? 285u : 465u) &&
+                  stretched.cornerRadius==widget_corner::Default,"card uses requested bounds and the standard panel corner");
+            Check(stretched.pixels[0]==0 && stretched.pixels[stretched.width/2]==0x01000000u,
+                  "edge receives input and rounded corner stays clear");
+            const unsigned dx=(stretched.width-bare.width)/2,dy=(stretched.height-bare.height)/2;
+            unsigned mismatches=0,ink=0;
+            for (unsigned y=0;y<stretched.height;++y) for (unsigned x=0;x<stretched.width;++x) {
+                const bool expected=x>=dx && x<dx+bare.width && y>=dy && y<dy+bare.height &&
+                    (bare.pixels[(y-dy)*bare.width+x-dx]>>24)>16;
+                const bool drawn=(stretched.pixels[y*stretched.width+x]>>24)>16;
+                if(expected) ++ink;
+                if(expected!=drawn) ++mismatches;
+            }
+            Check(ink>100 && mismatches<ink/20,"clock artwork stays centred with its original proportions");
+        }
     }
+    clock::Appearance custom;
+    custom.material=clock::kMaterialFrosted;
+    custom.scale=200;
+    custom.width=410;
+    custom.height=260;
+    const float radius=12;
+    widget_corner::Set(glass_scope::Clock,&radius);
+    ClockBitmap overridden;
+    Check(renderer.Render(clock::Style::DigitalCard,custom,time,144,overridden) &&
+          overridden.cornerRadius==radius,"custom card radius is independent of clock scale");
+    widget_corner::Set(glass_scope::Clock,nullptr);
     NativeClockWindow window(GetModuleHandleW(nullptr),[](clock::Action){});
     clock::Appearance look;
     look.material=clock::kMaterialFrosted;
@@ -211,7 +404,7 @@ void CardMaterialRegression() {
     for (const auto style:{clock::Style::AnalogMinimal,clock::Style::Simple}) {
         Check(window.Configure(style,look),"configure transparent clock for hit testing");
         ClockBitmap interactive;
-        Check(renderer.Render(style,look,time,96,interactive,false,true),"render clock with live hit surface");
+        Check(renderer.Render(style,look,time,96,interactive,true),"render clock with live hit surface");
         Check(interactive.pixels[interactive.width*3+interactive.width/2]==0x01000000u && !interactive.pixels.front(),
               "blank area has only hit-test alpha and rounded corners are clear");
         RECT r{};
@@ -229,7 +422,7 @@ void CardMaterialRegression() {
         SendMessageW(hit,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(hit),MAKELPARAM(blank.x,blank.y));
         Check(expectedPopupCount==opened+1,"blank margin opens the clock context menu");
         auto invisible=look;invisible.customColor=true;invisible.alpha=0;
-        Check(renderer.Render(style,invisible,time,96,interactive,false,true) &&
+        Check(renderer.Render(style,invisible,time,96,interactive,true) &&
               std::all_of(interactive.pixels.begin(),interactive.pixels.end(),[](auto p){return p==0;}),
               "intentionally invisible clocks remain click-through including the second hand");
     }
@@ -336,10 +529,12 @@ int RunTests(int argc,char** argv) {
         return SnapRegression(std::strcmp(argv[1],"--snap-calendar-dedup")==0?2u:
             std::strcmp(argv[1],"--snap-handoff")==0?1u:0u);
     if(argc==2&&std::strcmp(argv[1],"--card-material")==0){CardMaterialRegression();Stage("card materials passed");return 0;}
+    if(argc==2&&std::strcmp(argv[1],"--resize")==0){ClockResizeRegression();Stage("clock resize passed");return 0;}
     if(argc==2&&std::strcmp(argv[1],"--upgrade-size")==0){LegacyClockSizeRegression();Stage("upgrade size passed");return 0;}
-    Check(argc==1,"Usage: lume-native-clock-window-test [--snap-lock|--snap-handoff|--snap-calendar-dedup|--close-only|--card-material|--upgrade-size]");
+    Check(argc==1,"Usage: lume-native-clock-window-test [--snap-lock|--snap-handoff|--snap-calendar-dedup|--close-only|--card-material|--upgrade-size|--resize]");
     LegacyClockSizeRegression();
     CardMaterialRegression();
+    ClockResizeRegression();
     Stage("digital styles and second refresh");
     DigitalClockRegression();
     Stage("snap regressions");
@@ -371,6 +566,7 @@ int RunTests(int argc,char** argv) {
     for (clock::Style style : {clock::Style::Welfare,clock::Style::Mond,clock::Style::InsideDream}) {
       ClockBitmap bitmap;
       Check(renderer.Render(style, clock::Appearance{},time,96,bitmap), "all original TTF/OTF faces render");
+      Check(bitmap.width==400&&bitmap.height==190,"original text clock styles share a 400x190 strip at 100 percent");
       std::size_t ink = 0, transparent = 0;
       for (auto pixel : bitmap.pixels) { if (pixel >> 24) ++ink; else ++transparent; }
       Check(ink > 500 && transparent > ink, "layered bitmap has text and transparent background");
@@ -545,7 +741,7 @@ int main(int argc,char** argv) {
     if(argc==2) {
         const std::string value=argv[1];
         if(value!="--snap-lock"&&value!="--snap-handoff"&&value!="--snap-calendar-dedup"&&value!="--close-only"&&
-            value!="--card-material"&&value!="--upgrade-size") {
+            value!="--card-material"&&value!="--upgrade-size"&&value!="--resize") {
             std::cerr<<"unknown clock test argument\n";return 2;
         }
         argument.assign(value.begin(),value.end());

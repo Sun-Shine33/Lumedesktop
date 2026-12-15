@@ -163,12 +163,17 @@ bool ValidSummonShortcut(unsigned code) noexcept {
 bool ValidLumePosition(int value, std::size_t pinnedCount) {
     return value >= 0 && static_cast<std::size_t>(value) <= std::min(pinnedCount, MaxPinned);
 }
+static bool ValidScreen(const Preferences& value) {
+    return value.screen >= -1 && value.screen <= 64 &&
+           (value.screen > 0 || value.screenIdentity.empty()) &&
+           value.screenIdentity.size() <= 1024 && value.screenIdentity.find('\0') == std::string::npos;
+}
 bool Valid(const Preferences& value, const TextKey& pathKey) {
     std::set<std::string> dockIds;
     if (value.dockCollections.size() > MaxCollections) return false;
     for (const auto& id : value.dockCollections)
         if (!FindCollection(value, id) || !dockIds.insert(id).second) return false;
-    return value.screen >= -1 && value.screen <= 64 && value.iconScale >= MinIconScale && value.iconScale <= MaxIconScale &&
+    return ValidScreen(value) && value.iconScale >= MinIconScale && value.iconScale <= MaxIconScale &&
            value.reflectionRatio >= 0 && value.reflectionRatio <= 100 &&
            value.reflectionTransparency >= 0 && value.reflectionTransparency <= 100 &&
            value.animationDuration>=50 && value.animationDuration<=2000 &&
@@ -185,12 +190,13 @@ bool Valid(const Preferences& value, const TextKey& pathKey) {
 }
 
 bool Encode(const Preferences& value, std::string& output) {
+    if (!ValidScreen(value)) return false;
     try {
         Json collections = Json::array();
         for (const auto& collection : value.collections)
             collections.push_back({{"id", collection.id}, {"title", collection.title}, {"paths", collection.paths}});
         auto text = Json{{"version", 1}, {"enabled", value.enabled}, {"frosted", value.frosted},
-                         {"transparent", value.transparent}, {"reflection", value.reflection},
+                         {"transparent", value.transparent}, {"acrylic", value.acrylic}, {"reflection", value.reflection},
                          {"reflectionRatio", value.reflectionRatio}, {"reflectionTransparency", value.reflectionTransparency},
                          {"systemTray", value.systemTray}, {"controlCenter", value.controlCenter}, {"showRunning", value.showRunning}, {"runningPreview", value.runningPreview},
                          {"animation",value.animation},{"animateRestore",value.animateRestore},{"animateLaunch",value.animateLaunch},
@@ -211,6 +217,8 @@ bool Encode(const Preferences& value, std::string& output) {
             if (value.summonMode != SummonMode::Edge) return false;
             text["summonMode"] = SummonModeName(value.summonMode);
         }
+        if (!value.screenIdentity.empty()) text["screenIdentity"] = value.screenIdentity;
+        if (!value.showNotificationArea) text["showNotificationArea"] = false;
         auto encoded = text.dump();
         if (encoded.size() > MaxPreferencesBytes) return false;
         output = std::move(encoded);
@@ -236,20 +244,26 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
         optional += json.contains("animationDuration") ? 1 : 0;
         optional += json.contains("edge") ? 1 : 0;
         optional += json.contains("summonMode") ? 1 : 0;
-        for (const auto* key : {"transparent", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "summonEnabled", "summonShortcutCode", "iconScale", "position", "positionMode", "positionOffset", "bottomOffset", "iconSpacing","launchpadScale","launchpadIconScale",
-                                "screen", "lumeVisible", "lumePosition", "reflectionRatio", "reflectionTransparency"})
+        optional += json.contains("showNotificationArea") ? 1 : 0;
+        for (const auto* key : {"transparent", "acrylic", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "summonEnabled", "summonShortcutCode", "iconScale", "position", "positionMode", "positionOffset", "bottomOffset", "iconSpacing","launchpadScale","launchpadIconScale",
+                                "screen", "screenIdentity", "lumeVisible", "lumePosition", "reflectionRatio", "reflectionTransparency"})
             optional += json.contains(key) ? 1 : 0;
         if (json.size() != 5u + optional || !json.contains("version") || json.at("version") != 1 ||
             !json.at("enabled").is_boolean() || !json.at("frosted").is_boolean()) return false;
         Preferences value;
         value.enabled = json.at("enabled").get<bool>();
         value.frosted = json.at("frosted").get<bool>();
-        for (const auto* key : {"transparent", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "summonEnabled"})
+        for (const auto* key : {"transparent", "acrylic", "reflection", "systemTray", "controlCenter", "showRunning", "runningPreview", "animation", "animateRestore", "animateLaunch", "animateClose", "launchpadEnabled", "summonEnabled"})
             if (json.contains(key) && !json.at(key).is_boolean()) return false;
         if (json.contains("transparent")) value.transparent = json.at("transparent").get<bool>();
+        if (json.contains("acrylic")) value.acrylic = json.at("acrylic").get<bool>();
         if (json.contains("reflection")) value.reflection = json.at("reflection").get<bool>();
         if (json.contains("systemTray")) value.systemTray = json.at("systemTray").get<bool>();
         if (json.contains("controlCenter")) value.controlCenter = json.at("controlCenter").get<bool>();
+        if (json.contains("showNotificationArea")) {
+            if (!json.at("showNotificationArea").is_boolean()) return false;
+            value.showNotificationArea = json.at("showNotificationArea").get<bool>();
+        }
         if (json.contains("animation")) value.animation = json.at("animation").get<bool>();
         if (json.contains("animateRestore")) value.animateRestore = json.at("animateRestore").get<bool>();
         if (json.contains("animateLaunch")) value.animateLaunch = json.at("animateLaunch").get<bool>();
@@ -274,6 +288,11 @@ bool Decode(const std::string& input, Preferences& output, const TextKey& pathKe
             const auto& screen = json.at("screen");
             if (!screen.is_number_integer() || screen < -1 || screen > 64) return false;
             value.screen = screen.get<int>();
+        }
+        if (json.contains("screenIdentity")) {
+            const auto& identity = json.at("screenIdentity");
+            if (!identity.is_string()) return false;
+            value.screenIdentity = identity.get<std::string>();
         }
         if (json.contains("summonEnabled")) value.summonEnabled = json.at("summonEnabled").get<bool>();
         if (const auto mode = json.find("summonMode"); mode != json.end()) {
@@ -579,6 +598,14 @@ std::vector<Item> DockItemsFor(const Preferences& prefs, const std::vector<std::
     if (prefs.showStartMenu)
         afterLaunchpad = items.insert(afterLaunchpad, {Kind::StartMenu, {}, "开始菜单"}) + 1;
     items.insert(afterLaunchpad, groups.begin(), groups.end());
+    if (prefs.showNotificationArea) {
+        const auto center = std::find_if(items.begin(), items.end(), [](const Item& item) { return item.kind == Kind::SystemTray; });
+        if (center != items.end()) items.insert(center, {Kind::NotificationArea, {}, "系统托盘"});
+        else {
+            if (!items.empty() && items.back().kind != Kind::Separator) items.push_back({Kind::Separator, {}, {}});
+            items.push_back({Kind::NotificationArea, {}, "系统托盘"});
+        }
+    }
     if (!items.empty() && items.front().kind == Kind::Separator) items.erase(items.begin());
     return items;
 }

@@ -42,7 +42,7 @@ export function syncSettingsColor(root,action,color,disabled=false) {
 }
 // The kinds that can have several widgets on the desktop (新建 in a widget's
 // right-click menu). Their state carries instance (from 1) and instances.
-export const instanceScopes=['weather','performance','almanac','calendar','clock','spectrum','organizer','pomodoro','countdown','moments'];
+export const instanceScopes=['weather','performance','almanac','calendar','clock','spectrum','organizer','pomodoro','countdown','moments','todayTodo'];
 const instanceNumerals=['一','二','三','四','五','六','七','八','九','十','十一','十二','十三','十四','十五','十六'];
 // The switch between a kind's widgets; hidden while there is only one.
 export function settingsInstances(scope,item={}) {
@@ -55,7 +55,7 @@ export function syncSettingsInstances(root,scope,item) {
   const host=root.querySelector?.(`[data-settings-instances="${scope}"]`);if(!host)return;
   const count=Number.isInteger(item?.instances)?item.instances:1,current=Number.isInteger(item?.instance)?item.instance:1;
   if(host.dataset.count===String(count)&&host.dataset.current===String(current))return;
-  if(scope==='organizer'&&host.dataset.count===String(count)) {
+  if((scope==='organizer'||scope==='todayTodo')&&host.dataset.count===String(count)) {
     host.dataset.current=String(current);
     const tabs=host.querySelectorAll('[role="tab"]');
     tabs.forEach((tab,index)=>tab.setAttribute('aria-selected',String(index+1===current)));
@@ -63,14 +63,60 @@ export function syncSettingsInstances(root,scope,item) {
     return;
   }
   host.outerHTML=settingsInstances(scope,item);
-  if(scope==='organizer'&&count>1) {
-    const selected=root.querySelector(`[data-settings-instances="organizer"] [aria-selected="true"]`);
+  if((scope==='organizer'||scope==='todayTodo')&&count>1) {
+    const selected=root.querySelector(`[data-settings-instances="${scope}"] [aria-selected="true"]`);
     selected?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
 }
 export function settingsGroup(body,label='',{collapsible=false}={}) {
   const group=collapsible?'details':'div',head=collapsible?'summary':'div';
   return `<${group} class="settings-group">${label?`<${head} class="settings-group__head"><h2>${h(label)}</h2></${head}>`:''}<div class="settings-group__body">${body}</div></${group}>`;
+}
+
+export const validScreenNames=(names,count)=>Array.isArray(names)&&names.length===count&&
+  names.every(name=>typeof name==='string'&&name.length<=128);
+
+function screenLabel(id) {
+  return id?`${t('屏幕','Screen')} ${id}`:t('全部屏幕','All screens');
+}
+function screenTitle(value,id) {
+  const name=value.screenNames?.[id-1]?.trim();
+  return name?`${screenLabel(id)} · ${name}`:'';
+}
+function selectedScreenName(value) {
+  return value.screenNames?.length>1?screenTitle(value,value.screen??1):'';
+}
+export function settingsScreenName(value) {
+  const name=selectedScreenName(value);
+  return `<p class="island-display__hint settings-screen-name" data-settings-screen-name${name?'':' hidden'}>${h(name)}</p>`;
+}
+export function settingsScreenButtons(scope,ids,value,disabled) {
+  return [...ids,0].map(id=>{
+    const title=screenTitle(value,id);
+    return `<button type="button" data-${scope}-screen="${id}" aria-pressed="${(value.screen??1)===id}"${title?` title="${h(title)}" aria-label="${h(title)}"`:''} ${disabled?'disabled':''}>${screenLabel(id)}</button>`;
+  }).join('');
+}
+export function syncSettingsScreens(root,scope,value,syncBusy) {
+  // Windows can reassign both display numbers without changing the count.
+  root.querySelectorAll(`[data-${scope}-screen]`).forEach(button=>{
+    const id=Number(button.getAttribute(`data-${scope}-screen`));
+    const title=screenTitle(value,id);
+    if(title){
+      button.title=title;
+      button.setAttribute('aria-label',title);
+    }else{
+      button.removeAttribute('title');
+      button.removeAttribute('aria-label');
+    }
+    button.setAttribute('aria-pressed',String(id===(value.screen??1)));
+    syncBusy(button);
+  });
+  const hint=root.querySelector('[data-settings-screen-name]');
+  if(hint){
+    const name=selectedScreenName(value);
+    if(hint.textContent!==name)hint.textContent=name;
+    hint.hidden=!name;
+  }
 }
 
 export function settingsReset(action,disabled=false,options={}) {

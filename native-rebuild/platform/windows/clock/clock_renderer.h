@@ -26,8 +26,7 @@ public:
     // Whose corner radius a panel takes (glass_scope.h); 12 is the time widget's own.
     void SetGlassScope(std::uint32_t scope) { glassScope_ = scope; }
     bool Render(clock::Style style, const clock::Appearance& appearance,
-                const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool fallbackPanel = false,
-                bool interactive = false);
+                const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool interactive = false);
 private:
     struct State;
     std::unique_ptr<State> state_;

@@ -1,6 +1,5 @@
-// Liquid glass settings, one independent set per component. Keys, ranges and
-// defaults follow LumeStudioSettings (platform/windows/material/material_api.h),
-// which follows the controls of https://github.com/iyinchao/liquid-glass-studio.
+// Per-component surface settings. The glass controls follow LumeStudioSettings
+// in material_api.h; Acrylic defaults follow acrylic_background.h.
 
 // The components with their own set (glass_scope.h); a page exists for some.
 export const glassComponents=['dock','dynamicIsland','calendar','notes','organizer','radial','music','weather','almanac','performance','todayTodo','clock','pomodoro','countdown','moments'];
@@ -18,16 +17,20 @@ export const glassRanges={
   shadowFactor:[0,100,0.01,15],shadowExpand:[2,100,0.01,25],shadowX:[-20,20,0.1,0],shadowY:[-20,20,0.1,-10],
   // 磨砂玻璃 reads only these three.
   frostTint:[0,100,1,70],frostBlur:[0,100,1,60],frostBrightness:[0,100,1,50],
+  acrylicOpacity:[0,100,1,66],acrylicBlur:[0,100,1,60],acrylicGrain:[0,100,1,12],
   // The widget's corner radius (DIP); no glass value, it shapes any material.
   cornerRadius:[0,48,1,22],
 };
 // The desktop widgets whose corner radius can be set.
 export const cornerComponents=['dock','calendar','weather','almanac','performance','todayTodo','clock','pomodoro','countdown','moments'];
-export const glassDefaults=()=>({...Object.fromEntries(Object.entries(glassRanges).map(([key,range])=>[key,range[3]])),blurEdge:true});
+export const acrylicKeys=['acrylicColor','acrylicOpacity','acrylicBlur','acrylicGrain'];
+export const glassDefaults=()=>({...Object.fromEntries(Object.entries(glassRanges).map(([key,range])=>[key,range[3]])),blurEdge:true,acrylicColor:0x203942});
 
 const exact=(value,keys)=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
 export const validGlassValue=(key,value)=>key==='blurEdge'?typeof value==='boolean':
-  Object.hasOwn(glassRanges,key)&&typeof value==='number'&&Number.isFinite(value)&&value>=glassRanges[key][0]&&value<=glassRanges[key][1];
+  key==='acrylicColor'?Number.isInteger(value)&&value>=0&&value<=0xffffff:
+  Object.hasOwn(glassRanges,key)&&typeof value==='number'&&Number.isFinite(value)&&value>=glassRanges[key][0]&&value<=glassRanges[key][1]&&
+    (!acrylicKeys.includes(key)||Number.isInteger(value));
 // A value put on its control's step and inside its range.
 export function glassValue(key,value) {
   const [min,max,step]=glassRanges[key],decimals=step>=1?0:step>=0.1?1:step>=0.01?2:3;
@@ -36,7 +39,8 @@ export function glassValue(key,value) {
 export const glassDecimals=key=>{const step=glassRanges[key][2];return step>=1?0:step>=0.1?1:step>=0.01?2:3;};
 export function validGlassSettingsCommand(action,fields={}) {
   if(action==='snapshot')return exact(fields,[]);
-  if(action==='reset')return exact(fields,['component'])&&glassComponents.includes(fields.component);
+  if(action==='reset')return glassComponents.includes(fields?.component)&&(exact(fields,['component'])||
+    (exact(fields,['component','target'])&&['glass','acrylic'].includes(fields.target)));
   return action==='set'&&exact(fields,['component','key','value','final'])&&glassComponents.includes(fields.component)&&
     validGlassValue(fields.key,fields.value)&&typeof fields.final==='boolean';
 }

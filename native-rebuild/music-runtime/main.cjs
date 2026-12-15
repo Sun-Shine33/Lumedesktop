@@ -107,7 +107,12 @@ async function dispatch(message) {
     }
     if (!task.cancelled) reply({ id: message.id, ok: true, result });
   } catch (error) {
-    const code = errors.has(error?.code) ? error.code : errors.has(error?.message) ? error.message : 'service';
+    let code = errors.has(error?.code) ? error.code : errors.has(error?.message) ? error.message : 'service';
+    // The pinned Qishui adapter also uses "unsupported" for other cases. Only translate its fixed protected-audio error.
+    if (message.provider === 'qishui' && message.action === 'online' && message.params?.action === 'resolve' &&
+        code === 'unsupported' && error?.message === 'Qishui returned protected audio only; decryption is disabled') {
+      code = 'protected-audio';
+    }
     if (!task.cancelled) reply({ id: message.id, ok: false, error: code });
   } finally { inFlight.delete(message.id); }
 }

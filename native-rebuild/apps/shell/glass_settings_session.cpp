@@ -12,6 +12,8 @@ namespace lume::shell {
 namespace {
 using Json=nlohmann::json;
 namespace glass_scope=platform::windows::glass_scope;
+using platform::windows::AcrylicSettings;
+using platform::windows::SetAcrylicSettings;
 
 struct Field {
     const char* key;
@@ -40,12 +42,22 @@ constexpr Field Fields[]={
     {"frostBrightness",&LumeStudioSettings::frostBrightness},
 };
 constexpr const char* BlurEdge="blurEdge";
+constexpr const char* AcrylicColor="acrylicColor";
+struct AcrylicField {
+    const char* key;
+    unsigned AcrylicSettings::*member;
+};
+constexpr AcrylicField AcrylicFields[]={
+    {"acrylicOpacity",&AcrylicSettings::opacity},
+    {"acrylicBlur",&AcrylicSettings::blur},
+    {"acrylicGrain",&AcrylicSettings::grain},
+};
 // The widget's corner radius (DIP) is no glass value: it also shapes a solid
 // panel, and the widget draws with it (widget_corner.h). It is stored here
 // because it is per component and set from the same block of the page.
 constexpr const char* CornerRadius="cornerRadius";
 namespace widget_corner=platform::windows::widget_corner;
-constexpr std::size_t FileLimit=64*1024;
+constexpr std::size_t FileLimit=512*1024; // Enough for all supported component slots.
 
 // Three decimals: the finest control step, without float noise in the text.
 double Rounded(float value) {return std::round(static_cast<double>(value)*1000.0)/1000.0;}
@@ -56,6 +68,35 @@ Json Encode(const LumeStudioSettings& settings,float corner) {
     result[BlurEdge]=settings.blurEdge!=0;
     result[CornerRadius]=Rounded(corner);
     return result;
+}
+void EncodeAcrylic(Json& result,const AcrylicSettings& settings) {
+    result[AcrylicColor]=settings.color;
+    for(const auto& field:AcrylicFields)result[field.key]=settings.*field.member;
+}
+std::optional<unsigned> BoundedInteger(const Json& value,unsigned max) {
+    if(!value.is_number())return {};
+    const auto number=value.get<double>();
+    if(!(number>=0&&number<=max&&std::trunc(number)==number))return {};
+    return static_cast<unsigned>(number);
+}
+bool SetAcrylicValue(AcrylicSettings& settings,const std::string& key,const Json& value) {
+    if(key==AcrylicColor) {
+        if(const auto color=BoundedInteger(value,0xffffff)) {settings.color=*color;return true;}
+        return false;
+    }
+    for(const auto& field:AcrylicFields)if(key==field.key) {
+        if(const auto number=BoundedInteger(value,100)) {settings.*field.member=*number;return true;}
+        return false;
+    }
+    return false;
+}
+std::optional<AcrylicSettings> DecodeAcrylic(const Json& entry) {
+    if(!entry.is_object())return {};
+    AcrylicSettings result;
+    bool found=false;
+    for(const auto& field:entry.items())found=SetAcrylicValue(result,field.key(),field.value())||found;
+    if(found)return result;
+    return {};
 }
 // The radius a component's entry holds, or nothing.
 std::optional<float> DecodeCorner(const Json& value) {
@@ -77,6 +118,12 @@ LumeStudioSettings Decode(const Json& value) {
     const auto edge=value.find(BlurEdge);
     if(edge!=value.end()&&edge->is_boolean())settings.blurEdge=edge->get<bool>()?1u:0u;
     return lume_studio_shape::Sanitized(settings);
+}
+bool HasGlassSettings(const Json& entry) {
+    if(!entry.is_object())return false;
+    if(entry.contains(BlurEdge))return true;
+    for(const auto& field:Fields)if(entry.contains(field.key))return true;
+    return false;
 }
 bool SetValue(LumeStudioSettings& settings,const std::string& key,const Json& value) {
     if(key==BlurEdge) {
@@ -101,12 +148,13 @@ uint32_t ScopeOfKey(const std::string& key) {
     const auto dot=key.find('.');
     const auto kind=glass_scope::FromKey(std::string_view(key).substr(0,dot));
     if(kind==glass_scope::None||dot==std::string::npos)return kind;
+    const auto limit=glass_scope::LimitOf(kind);
     uint32_t slot=0;
     for(std::size_t at=dot+1;at<key.size();++at) {
-        if(key[at]<'0'||key[at]>'9'||slot>=glass_scope::InstancesPerKind)return glass_scope::None;
+        if(key[at]<'0'||key[at]>'9'||slot>=limit)return glass_scope::None;
         slot=slot*10+static_cast<uint32_t>(key[at]-'0');
     }
-    return dot+1<key.size()&&slot>0&&slot<glass_scope::InstancesPerKind?glass_scope::ForInstance(kind,slot):glass_scope::None;
+    return dot+1<key.size()&&slot>0&&slot<limit?glass_scope::ForInstance(kind,slot):glass_scope::None;
 }
 }  // namespace
 
@@ -115,6 +163,10 @@ GlassSettingsSession::GlassSettingsSession(std::string path):path_(std::move(pat
 LumeStudioSettings GlassSettingsSession::Current(uint32_t scope) const {
     const auto found=settings_.find(scope);
     return found==settings_.end()?LumeStudioSettingsDefaults:found->second;
+}
+AcrylicSettings GlassSettingsSession::Acrylic(uint32_t scope) const {
+    const auto found=acrylic_.find(scope);
+    return found==acrylic_.end()?AcrylicSettings{}:found->second;
 }
 
 float GlassSettingsSession::Corner(uint32_t scope) const {
@@ -129,7 +181,14 @@ void GlassSettingsSession::Apply(uint32_t scope) const {
     widget_corner::Set(scope,corner==corners_.end()?nullptr:&corner->second);
 }
 
+void GlassSettingsSession::ApplyAcrylic(uint32_t scope) const {
+    const auto found=acrylic_.find(scope);
+    SetAcrylicSettings(scope,found==acrylic_.end()?nullptr:&found->second);
+}
+
 void GlassSettingsSession::Restore() {
+    auto previousAcrylic=std::move(acrylic_);
+    acrylic_.clear();
     settings_.clear();corners_.clear();dirty_=false;
     std::string text;
     platform::windows::LocalSettingsFileStore files;
@@ -140,34 +199,53 @@ void GlassSettingsSession::Restore() {
             for(const auto& entry:components->items()) {
                 const auto scope=ScopeOfKey(entry.key());
                 if(scope==glass_scope::None)continue;
-                settings_[scope]=Decode(entry.value());
+                if(HasGlassSettings(entry.value()))settings_[scope]=Decode(entry.value());
                 if(const auto corner=DecodeCorner(entry.value()))corners_[scope]=*corner;
+                if(const auto acrylic=DecodeAcrylic(entry.value()))acrylic_[scope]=*acrylic;
             }
     }
     for(const auto& name:glass_scope::Names)Apply(name.scope);
     for(const auto& entry:settings_)Apply(entry.first);
     for(const auto& entry:corners_)Apply(entry.first);
+    for(const auto& entry:previousAcrylic)if(!acrylic_.count(entry.first))ApplyAcrylic(entry.first);
+    for(const auto& entry:acrylic_)ApplyAcrylic(entry.first);
 }
 
 void GlassSettingsSession::ResetScope(uint32_t scope) {
+    ResetScope(scope,ResetTarget::All);
+}
+
+void GlassSettingsSession::ResetScope(uint32_t scope, ResetTarget target) {
     if(scope==glass_scope::None)return;
-    if(settings_.erase(scope))dirty_=true;
-    if(corners_.erase(scope))dirty_=true;
-    Apply(scope);
+    if(target!=ResetTarget::Acrylic) {
+        if(settings_.erase(scope))dirty_=true;
+        if(corners_.erase(scope))dirty_=true;
+        Apply(scope);
+    }
+    if(target!=ResetTarget::Glass&&acrylic_.erase(scope)) {
+        dirty_=true;
+        ApplyAcrylic(scope);
+    }
 }
 
 void GlassSettingsSession::CopyScope(uint32_t from,uint32_t to) {
     if(from==glass_scope::None||to==glass_scope::None||from==to)return;
     if(const auto found=settings_.find(from);found!=settings_.end())settings_[to]=found->second;else settings_.erase(to);
     if(const auto found=corners_.find(from);found!=corners_.end())corners_[to]=found->second;else corners_.erase(to);
+    if(const auto found=acrylic_.find(from);found!=acrylic_.end())acrylic_[to]=found->second;else acrylic_.erase(to);
     dirty_=true;
     Apply(to);
+    ApplyAcrylic(to);
 }
 
 bool GlassSettingsSession::Reset(std::string_view component) {
+    return Reset(component,ResetTarget::All);
+}
+
+bool GlassSettingsSession::Reset(std::string_view component, ResetTarget target) {
     const auto scope=Shown(glass_scope::FromKey(component));
     if(scope==glass_scope::None)return false;
-    ResetScope(scope);
+    ResetScope(scope,target);
     return true;
 }
 
@@ -178,14 +256,15 @@ bool GlassSettingsSession::Flush() {
     std::map<uint32_t,bool> stored;
     for(const auto& entry:settings_)stored[entry.first]=true;
     for(const auto& entry:corners_)stored[entry.first]=true;
+    for(const auto& entry:acrylic_)stored[entry.first]=true;
     for(const auto& item:stored) {
         const auto scope=item.first;const auto key=KeyOf(scope);
         if(key.empty())continue;
         const auto found=settings_.find(scope);
         const auto corner=corners_.find(scope);
-        // An entry holds the glass values in full; the radius only when chosen.
-        auto entry=Encode(found==settings_.end()?LumeStudioSettingsDefaults:found->second,0);
+        auto entry=found==settings_.end()?Json::object():Encode(found->second,0);
         if(corner==corners_.end())entry.erase(CornerRadius);else entry[CornerRadius]=Rounded(corner->second);
+        if(const auto acrylic=acrylic_.find(scope);acrylic!=acrylic_.end())EncodeAcrylic(entry,acrylic->second);
         components[key]=std::move(entry);
     }
     const Json document{{"version",1},{"components",std::move(components)}};
@@ -201,7 +280,12 @@ bool GlassSettingsSession::Flush() {
 std::wstring GlassSettingsSession::State() const {
     Json components=Json::object();
     // Each component as the widget its settings page shows.
-    for(const auto& name:glass_scope::Names)components[std::string(name.key)]=Encode(Current(Shown(name.scope)),Corner(Shown(name.scope)));
+    for(const auto& name:glass_scope::Names) {
+        const auto scope=Shown(name.scope);
+        auto entry=Encode(Current(scope),Corner(scope));
+        EncodeAcrylic(entry,Acrylic(scope));
+        components[std::string(name.key)]=std::move(entry);
+    }
     const Json state{{"version",1},{"type","glass-settings-state"},{"components",std::move(components)},
         {"saved",!saveFailed_}};
     const auto encoded=state.dump(-1,' ',true);
@@ -222,7 +306,10 @@ std::optional<std::wstring> GlassSettingsSession::Handle(std::wstring_view raw) 
     if(version==message.end()||!version->is_number_integer()||*version!=1)return State();
     const auto action=text("action");
     if(action=="reset") {
-        Reset(text("component"));Flush();
+        const auto target=text("target");
+        if(message.contains("target")&&target!="glass"&&target!="acrylic")return State();
+        Reset(text("component"),target=="acrylic"?ResetTarget::Acrylic:target=="glass"?ResetTarget::Glass:ResetTarget::All);
+        Flush();
         return State();
     }
     if(action=="set") {
@@ -230,14 +317,25 @@ std::optional<std::wstring> GlassSettingsSession::Handle(std::wstring_view raw) 
         const auto value=message.find("value");
         const auto last=message.find("final");
         const bool settled=last==message.end()||!last->is_boolean()||last->get<bool>();
-        auto next=Current(scope);
-        if(scope!=glass_scope::None&&value!=message.end()&&text("key")==CornerRadius) {
+        if(scope==glass_scope::None||value==message.end())return State();
+        const auto key=text("key");
+        auto acrylic=Acrylic(scope);
+        if(SetAcrylicValue(acrylic,key,*value)) {
+            acrylic_[scope]=acrylic;
+            dirty_=true;
+            ApplyAcrylic(scope);
+        } else if(key==CornerRadius) {
             if(!value->is_number()||!(value->get<float>()>=widget_corner::Minimum&&value->get<float>()<=widget_corner::Maximum))return State();
-            corners_[scope]=value->get<float>();dirty_=true;
+            corners_[scope]=value->get<float>();
+            dirty_=true;
+            Apply(scope);
+        } else {
+            auto next=Current(scope);
+            if(!SetValue(next,key,*value))return State();
+            settings_[scope]=next;
+            dirty_=true;
+            Apply(scope);
         }
-        else if(scope==glass_scope::None||value==message.end()||!SetValue(next,text("key"),*value))return State();
-        else {settings_[scope]=next;dirty_=true;}
-        Apply(scope);
         if(!settled)return {};  // Still dragging: the engine follows, the file and the page wait.
         Flush();
     }

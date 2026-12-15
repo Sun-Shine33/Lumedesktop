@@ -1,4 +1,6 @@
 import {t} from './localization.js';
+import {searchWeatherCities,selectWeatherLocation} from './weather.js';
+import {isGeoWeatherCity} from './weather-location.js';
 
 const selects={
   'clock-style':['clock','style'],'clock-material':['clock','material'],
@@ -9,7 +11,7 @@ const selects={
   'countdown-preset':['countdown','preset'],'countdown-mode':['countdown','mode'],
   'moments-material':['moments','material'],'moments-style':['moments','style'],'spectrum-style':['spectrum','style'],
   'todayTodo-material':['todayTodo','material'],'almanac-material':['almanac','material'],
-  'weather-material':['weather','material'],'weather-style':['weather','style'],
+  'weather-material':['weather','material'],'weather-style':['weather','style'],'weather-city':['weather','city'],
   'organizer-material':['organizer','material'],'minimize-engine':['minimize','engine'],
   'taskbar-hide-behavior':['taskbar','hideBehavior'],'radial-material':['radial','material'],
   'dock-material':['dock','material'],'dynamicIsland-size':['dynamicIsland','size'],
@@ -35,6 +37,7 @@ const toggles={
   'organizer-collect-new':['organizer','collectNew','collectNew'],
   'dock-show-start-menu':['dock','showStartMenu','showStartMenu'],
   'dock-system-tray':['dock','systemTray','systemTray'],
+  'dock-show-notification-area':['dock','showNotificationArea','showNotificationArea'],
   'dock-summon-enabled':['dock','summonEnabled','summonEnabled'],
   'icons-autoHide':['icons','autoHide','enableAutoHide'],'icons-restoreOnInput':['icons','restoreOnInput','showIconsOnAnyInput'],
   'taskbar-transparent':['taskbar','transparent','transparentTaskbar'],'taskbar-autoHide':['taskbar','autoHide','autoHideTaskbar'],
@@ -82,10 +85,15 @@ export function createComponentSettingsCommands({getState,request,send,showNotic
       }
       if(action==='clock-center'||action==='clock-centerHorizontal'){request('clock',action.slice('clock-'.length));return true;}
       // Which widget of the kind the page shows: nothing is saved by this.
-      const instance=/^(weather|performance|almanac|calendar|clock|spectrum|organizer|pomodoro|countdown|moments)-instance-(\d+)$/.exec(typeof action==='string'?action:'');
+      const instance=/^(weather|performance|almanac|calendar|clock|spectrum|organizer|pomodoro|countdown|moments|todayTodo)-instance-(\d+)$/.exec(typeof action==='string'?action:'');
       if(instance){send(instance[1],'instance',Number(instance[2]));return true;}
       if(action==='weather-location-settings'){send('weather','location-settings');return true;}
       if(action==='weather-location-retry'){send('weather','refresh');return true;}
+      if (typeof action === 'string' && action.startsWith('weather-city-')) {
+        const city = action.slice('weather-city-'.length);
+        if (isGeoWeatherCity(city) && state.weatherStatus !== 'saving' && city !== state.weather.city) request('weather','city',city);
+        return true;
+      }
       if(action==='dock-summon-clear'){request('dock','summonShortcut',0);return true;}
       if(typeof action==='string'&&action.startsWith('dynamicIsland-')) {
         const key=action.slice('dynamicIsland-'.length);
@@ -101,6 +109,10 @@ export function createComponentSettingsCommands({getState,request,send,showNotic
       return false;
     },
     input(target) {
+      if (target.matches('[data-weather-city-search]')) {
+        searchWeatherCities(target);
+        return true;
+      }
       if(target.matches('[data-setting-slider],[data-setting-number]'))return true;
       const range=target.closest?.('[data-dock-range],[data-organizer-range]');
       if(!range)return false;
@@ -116,6 +128,10 @@ export function createComponentSettingsCommands({getState,request,send,showNotic
       return true;
     },
     change(target) {
+      if(target.matches('[data-weather-location]')) {
+        selectWeatherLocation(target,getState(),request);
+        return true;
+      }
       if(target.matches('[data-setting-slider],[data-setting-number]'))return true;
       if(target.matches('[data-countdown-date]')){
         const days=countdownDays(target.value);

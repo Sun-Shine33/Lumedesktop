@@ -23,13 +23,15 @@ namespace lume::shell {
 struct WidgetShellPorts {
     const char* type = "";            // The page's "<type>-state".
     std::wstring windowTitle;
-    ui::PageCommand enable{}, disable{}, liquid{}, frosted{}, none{}, reset{};
+    ui::PageCommand enable{}, disable{}, liquid{}, frosted{}, none{}, reset{}, acrylic{};
     std::function<void(platform::windows::WidgetCanvas&, float, float)> draw;
     std::function<UINT(HWND, POINT, const widget::Preferences&, bool canCreate)> menu;
     std::function<void(UINT)> command;
     std::function<std::optional<LRESULT>(HWND, UINT, WPARAM, LPARAM)> event;
     std::function<bool(float, float)> interactiveAt;
     std::function<bool()> square;
+    ui::PageCommand scaleFirst{}, scaleLast{};
+    std::function<int()> defaultWidth;
     // The window was started or stopped (timers belong to the widget).
     std::function<void(bool)> running;
     // JSON members of the widget's own, each starting with a comma.
@@ -85,7 +87,7 @@ public:
     bool Refit() { return Apply(Fitted(prefs_)); }
     std::wstring State(bool applied = false, bool saved = false) const {
         auto json = widget_session::StateJson({ports_.type, prefs_.enabled, Running(), prefs_.locked,
-            prefs_.transparent ? "none" : prefs_.frosted ? "frosted-glass" : "liquid-glass", window_.MaterialState(), loaded_.state, error_,
+            prefs_.transparent ? "none" : prefs_.acrylic ? "acrylic" : prefs_.frosted ? "frosted-glass" : "liquid-glass", window_.MaterialState(), loaded_.state, error_,
             prefs_.width, prefs_.height, applied, saved});
         if (!ports_.extra) return json;
         json.pop_back();
@@ -96,11 +98,17 @@ public:
         if (Busy()) return {};
         if (command == ui::PageCommand::Ready) return State();
         auto next = prefs_;
-        if (command == ports_.enable) next.enabled = true;
+        if (ports_.scaleFirst != ui::PageCommand::Invalid && command >= ports_.scaleFirst && command <= ports_.scaleLast) {
+            const int defaultWidth = ports_.defaultWidth ? ports_.defaultWidth() :
+                ports_.square && ports_.square() ? Square : Limits.defaultWidth;
+            next = widget::Scaled(prefs_, widget::MinScalePercent + static_cast<int>(command) - static_cast<int>(ports_.scaleFirst), defaultWidth, Limits);
+        }
+        else if (command == ports_.enable) next.enabled = true;
         else if (command == ports_.disable) next.enabled = false;
-        else if (command == ports_.liquid) { next.frosted = false; next.transparent = false; }
-        else if (command == ports_.frosted) { next.frosted = true; next.transparent = false; }
-        else if (command == ports_.none) { next.frosted = false; next.transparent = true; }
+        else if (command == ports_.liquid) { next.acrylic = false; next.frosted = false; next.transparent = false; }
+        else if (command == ports_.frosted) { next.acrylic = false; next.frosted = true; next.transparent = false; }
+        else if (command == ports_.acrylic) { next.acrylic = true; next.frosted = false; next.transparent = false; }
+        else if (command == ports_.none) { next.acrylic = false; next.frosted = false; next.transparent = true; }
         else if (command == ports_.reset) { next = Fitted(widget::Defaults(Limits)); next.enabled = prefs_.enabled; }
         else return {};
         bool saved = Apply(next);
@@ -166,8 +174,8 @@ private:
         if (stopped_ || applying_) return;
         if (action == WidgetAction::Create) { if (const auto another = create_) another(); return; }
         const auto request = materialSelection_;
-        if (request && (action == WidgetAction::Liquid || action == WidgetAction::Frosted || action == WidgetAction::Transparent)) {
-            request(action == WidgetAction::Liquid ? ports_.liquid : action == WidgetAction::Frosted ? ports_.frosted : ports_.none, window_.Handle()); return;
+        if (request && (action == WidgetAction::Liquid || action == WidgetAction::Frosted || action == WidgetAction::Transparent || action == WidgetAction::Acrylic)) {
+            request(action == WidgetAction::Liquid ? ports_.liquid : action == WidgetAction::Frosted ? ports_.frosted : action == WidgetAction::Acrylic ? ports_.acrylic : ports_.none, window_.Handle()); return;
         }
         if (action == WidgetAction::Settings) { OpenSettings(); return; }
         const auto next = widget_session::ActionPreferences(action, prefs_, bounds, Limits, false);

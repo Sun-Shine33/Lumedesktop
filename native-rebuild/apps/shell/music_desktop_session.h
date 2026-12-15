@@ -30,6 +30,7 @@ struct MusicDesktopSessionOptions {
     // False for a widget added with 新建音乐: the first one alone registers
     // the system media controls.
     bool mediaControls = true;
+    std::uint32_t glassScope = 0;
     // 新建音乐 in the widget's right-click menu.
     std::function<void()> create = {};
 };

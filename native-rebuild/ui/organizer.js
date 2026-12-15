@@ -4,7 +4,7 @@ import {escapeHTML,toggle} from './dom.js';
 import {t} from './localization.js';
 import {organizerDisplayedEnabled} from './state.js';
 import {settingsRange,syncSettingsRange} from './settings-range.js';
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 export function organizerStatus(state){
   if(state.organizerStatus==='saving')return typeof state.organizerPending==='boolean'
     ? state.organizerPending?t('正在开启...','Starting...'):t('正在关闭...','Stopping...')
@@ -51,9 +51,9 @@ export function organizerPage(state,tab='settings'){
     `<div class="setting-row"><label>${t('自动收纳新图标','Collect new icons')}</label>${toggle(p.collectNew??true,t('自动收纳新图标','Collect new icons'),'organizer-collect-new',disabled)}</div>`,t('自动收纳','Automatic collection'))+
     settingsReset('organizer-reset',disabled,{currentStyle:true}):
     `<div class="settings-details"><h3>${t('功能说明','About this widget')}</h3>
-      <p>${t('默认有「桌面」和「文件」两个标签，图标大小为 70%。个人桌面和公共桌面上的应用及其快捷方式会自动同步到「桌面」，其他项目会同步到「文件」。','The organizer starts with Desktop and Files tabs and 70% icon size. Apps and app shortcuts from your personal and public desktops sync to Desktop. Other items sync to Files.')}</p>
-      <p>${t('可将文件或文件夹拖入收纳，拖动图标排序，双击打开。右键选择「显示方式」，可切换折叠或展开，也可选择列表或图标布局。两项选择分别保存。','Drag files or folders into the organizer, drag icons to reorder them, and double-click to open. In the right-click menu, Display lets you collapse or expand the organizer and choose a list or icon layout. Each choice is saved separately.')}</p>
-      <p>${t('右键图标打开「删除设置」。「移出收纳」只移除收纳条目，保留原文件。「删除图标」会在确认后将所选桌面项目移入回收站。','Right-click an icon and open Deletion settings. Remove from organizer keeps the original files. Delete icon asks for confirmation before moving the selected desktop items to the Recycle Bin.')}</p>
+      <p>${t('默认有「桌面」「文件」和「新增」三个标签，图标大小为 70%。个人桌面和公共桌面上的应用及其快捷方式会自动同步到「桌面」，其他项目会同步到「文件」。开启「自动收纳新图标」后，桌面上新出现的项目会自动收集到「新增」；关闭后不再自动收集到「新增」。','The organizer starts with Desktop, Files and New tabs and 70% icon size. Apps and app shortcuts from your personal and public desktops sync to Desktop. Other items sync to Files. When Collect new icons is enabled, new desktop items are collected in New. When it is disabled, new items are no longer collected there.')}</p>
+      <p>${t('可将文件或文件夹拖入收纳，拖动图标排序，双击打开。右键收纳空白处，选择「显示方式」可切换折叠或展开，也可选择列表或图标布局。两项选择分别保存。','Drag files or folders into the organizer, drag icons to reorder them, and double-click to open. Right-click an empty area and choose Display to collapse or expand the organizer or switch between list and icon layouts. Each choice is saved separately.')}</p>
+      <p>${t('右键图标打开 Windows 文件菜单。选中图标后按 Delete 键可将它移出收纳，保留原文件。','Right-click an icon to open the Windows file menu. Select an icon and press Delete to remove it from the organizer while keeping the original file.')}</p>
       <p>${t('整理好之后桌面上新出现的文件、文件夹和快捷方式，会放进一个名为「新增」的收纳。把图标移到别的收纳或移除后，不会再次出现。','Files, folders and shortcuts that appear on the desktop after it was organized go into a collection named 新增. An icon you move to another collection or remove does not come back.')}</p>
     </div>`;
   return settingsFrame({title:t('图标收纳','Icon organizer'),description,tab,body,status:organizerStatus(state),error:state.organizerStatus==='error',scope:'organizer'});

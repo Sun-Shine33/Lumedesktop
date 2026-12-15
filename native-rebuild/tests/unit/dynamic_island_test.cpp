@@ -3,6 +3,7 @@
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/dynamic_island/island_preview.h"
 #include "platform/windows/dynamic_island/notification_icon.h"
+#include "platform/windows/dynamic_island/remote_message_receiver.h"
 #include "platform/windows/dynamic_island/off_work_voice_captions.h"
 #include "platform/windows/dynamic_island/notification_display_policy.h"
 #include "platform/windows/dynamic_island/island_performance_card.h"
@@ -52,6 +53,11 @@ void Pump(unsigned ms,HWND syntheticHover=nullptr){
 int IslandPx(int dip,int dpi=96,float scale=1.2f){return MulDiv(dip,static_cast<int>(std::lround(static_cast<float>(dpi)*scale)),96);}
 unsigned PreviewPx(int dip,float scale=1.2f){return static_cast<unsigned>(IslandPx(dip,96,scale));}
 void Click(HWND hwnd,int x,int y){const auto dpi=static_cast<int>(GetDpiForWindow(hwnd));const auto at=MAKELPARAM(IslandPx(x,dpi),IslandPx(y,dpi));SendMessageW(hwnd,WM_LBUTTONDOWN,0,at);SendMessageW(hwnd,WM_LBUTTONUP,0,at);}
+void WheelAt(HWND hwnd,int x,int y,int delta){
+    const auto dpi=static_cast<int>(GetDpiForWindow(hwnd));POINT point{IslandPx(x,dpi),IslandPx(y,dpi)};
+    ClientToScreen(hwnd,&point);
+    SendMessageW(hwnd,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(delta)),MAKELPARAM(point.x,point.y));
+}
 thread_local HWND menuOwner=nullptr;
 LRESULT CALLBACK PreventMenuActivation(int code,WPARAM w,LPARAM l){
     // This fixture runs on a desktop that is never made the input desktop.
@@ -364,9 +370,12 @@ void CheckExpandedWidgets(){
         Check(ui::ParsePageCommand(std::wstring(L"v1|dynamicIsland|expandedLayout|")+value)==PageCommand::Invalid,"noncanonical layouts are rejected");
     Files files;std::uint64_t now=10000;
     std::vector<IslandTodo> tasks{{"today-one",L"完成新展开态",L"10:00"},{"today-two",L"检查交互细节",L"11:00"}};
+    std::string toggledTodo,editedTodo;
     shell::DynamicIslandSessionOptions options;options.preferencesPath="expanded-widgets.json";
     options.monotonicMillis=[&]{return now;};
     options.todos.forDay=[&](calendar::Date){return tasks;};options.todos.writable=[]{return true;};
+    options.todos.toggle=[&](const IslandTodo& task){toggledTodo=task.id;};
+    options.todos.edit=[&](const std::string& id,calendar::Date){editedTodo=id;};
     const unsigned layout=dynamic_island::EncodeExpandedLayout({W::Focus,W::Todos,W::CalendarWeather,W::System});
     // Focus is hidden during the redesign: saved layouts project
     // to their released members, and hidden commands are refused.
@@ -732,7 +741,29 @@ void CheckExpandedWidgets(){
     SaveFrame(window.Frame(),L"expanded-music-calendar-todos.png");
     display.expandedWidgets={W::Todos};window.SetDisplay(display);window.Settle();
     SaveFrame(window.Frame(),L"expanded-todos.png");
-    tasks.clear();window.Expand(false);window.Settle();window.Expand(true);window.Settle();
+    for(int index=3;index<9;++index)
+        tasks.push_back({"todo-scroll-"+std::to_string(index),L"可滚动查看的后续任务",L""});
+    window.RefreshTodos();window.Settle();
+    const auto todoTopFrame=window.Frame().pixels;
+    WheelAt(before,120,85,-WHEEL_DELTA);window.Settle();
+    Check(window.Page()==IslandPage::Music&&window.Frame().pixels!=todoTopFrame,
+          "vertical wheel over an overflowing to-do card scrolls its rows without changing island pages");
+    WheelAt(before,120,85,-WHEEL_DELTA);window.Settle();
+    SaveFrame(window.Frame(),L"expanded-todos-scrolled.png");
+    int scrolledRowY=-1;
+    for(int y=55;y<120&&toggledTodo.empty();y+=3){Click(before,30,y);if(!toggledTodo.empty())scrolledRowY=y;}
+    const std::vector<std::string> visibleScrolledTodos{"todo-scroll-3","todo-scroll-4","todo-scroll-5","todo-scroll-6"};
+    Check(std::find(visibleScrolledTodos.begin(),visibleScrolledTodos.end(),toggledTodo)!=visibleScrolledTodos.end(),
+          "a visible scrolled to-do row can still be checked");
+    Click(before,60,scrolledRowY);
+    Check(editedTodo==toggledTodo,"the scrolled to-do row can still be edited");
+    for(int step=0;step<10;++step)WheelAt(before,120,85,-WHEEL_DELTA);
+    window.Settle();
+    Check(window.Page()==IslandPage::Music,"scrolling past the bottom of the to-do list does not turn the page");
+    for(int step=0;step<10;++step)WheelAt(before,120,85,WHEEL_DELTA);
+    window.Settle();
+    Check(window.Page()==IslandPage::Music,"scrolling past the top of the to-do list does not turn the page");
+    tasks.clear();window.RefreshTodos();window.Expand(false);window.Settle();window.Expand(true);window.Settle();
     SaveFrame(window.Frame(),L"expanded-todos-empty.png");
     const auto paired=window.Preview(display,true);
     SaveFrame(renderer.Render(paired,display,{}),L"expanded-music-calendar-preview.png");
@@ -1897,11 +1928,12 @@ void Scenario(){
         using namespace platform::windows;
         Files screenFiles;
         auto hardware=ConnectedIslandMonitors();Check(!hardware.empty(),"read the connected display inventory");
-        auto first=hardware.front();first.primary=true;
-        auto second=first;second.device=L"verification-screen-2";second.primary=false;
+        auto first=hardware.front();first.primary=true;first.identity=L"panel-A";
+        auto second=first;second.device=L"verification-screen-2";second.primary=false;second.identity=L"panel-B";
+        first.friendlyName=L"First panel";second.friendlyName=L"Second panel";
         const LONG width=first.bounds.right-first.bounds.left;
         OffsetRect(&second.bounds,-width,0);OffsetRect(&second.work,-width,0);
-        auto third=first;third.device=L"verification-screen-3";third.primary=false;
+        auto third=first;third.device=L"verification-screen-3";third.primary=false;third.identity=L"panel-C";third.friendlyName=L"Third panel";
         const LONG height=first.bounds.bottom-first.bounds.top;
         OffsetRect(&third.bounds,0,-height);OffsetRect(&third.work,0,-height);
         std::vector<IslandMonitor> connected{first,second};
@@ -1916,6 +1948,18 @@ void Scenario(){
             {"leftWidget","memory"},{"rightWidget","weather"},{"autoHide",false}}.dump();
         screenFiles.values["screen-policy-display.json"]=legacySides;
         const auto select=[](int id){return static_cast<PageCommand>(static_cast<int>(PageCommand::IslandScreenFirst)+id);};
+        {
+            Files legacy;
+            const auto path="screen-policy-display.json";
+            legacy.values[path]=R"({"version":1,"screen":2})";
+            shell::DynamicIslandSession session(GetModuleHandleW(nullptr),screenOptions,&legacy);
+            connected={second,first};session.HandlePage(PageCommand::Ready);
+            Check(State(session)["screen"]==1,"numeric legacy selection binds to the screen before reordering");
+            session.HandlePage(PageCommand::IslandAutoHideOff);
+            Check(nlohmann::json::parse(legacy.values[path])["screenIdentity"]=="panel-B",
+                "next settings change persists the original legacy screen identity");
+            connected={first,second};
+        }
         {
             shell::DynamicIslandSession session(GetModuleHandleW(nullptr),screenOptions,&screenFiles);
             Check(session.Restore()&&!session.Running()&&State(session)["screens"]==nlohmann::json({1,2}),"disabled settings list the current screens without creating windows");
@@ -1969,6 +2013,19 @@ void Scenario(){
             connected={first};session.HandlePage(PageCommand::Ready);Pump(80);
             Check(IslandWindows().size()==1&&OnScreen(session.Handle(),first)&&State(session)["screen"]==2&&screenFiles.values["screen-policy-display.json"]==selectedSaved,
                 "an unavailable selected screen falls back to the primary screen and retains the saved choice");
+            connected={first,third};session.HandlePage(PageCommand::Ready);Pump(80);
+            Check(OnScreen(session.Handle(),first)&&State(session)["screen"]>2&&screenFiles.values["screen-policy-display.json"]==selectedSaved,
+                "a different monitor in the same slot cannot take the missing island selection");
+            auto renumberedSecond=second,renumberedFirst=first;
+            std::swap(renumberedFirst.device,renumberedSecond.device);
+            connected={renumberedSecond,renumberedFirst};session.HandlePage(PageCommand::Ready);Pump(80);
+            Check(OnScreen(session.Handle(),second)&&State(session)["screen"]==1&&screenFiles.values["screen-policy-display.json"]==selectedSaved,
+                "a reconnected monitor with a new Windows device number takes its island back");
+            Check(State(session)["screenNames"]==nlohmann::json({"Second panel","First panel"})&&!State(session).contains("screenIdentity"),
+                "settings receive reordered monitor names without exposing hardware IDs");
+            connected={first,second};session.HandlePage(select(1));
+            Check(State(session)["error"]=="screen"&&screenFiles.values["screen-policy-display.json"]==selectedSaved,
+                "changing the inventory during a pending click cannot select the wrong monitor");
             connected={first,second};session.HandlePage(PageCommand::Ready);Pump(80);
             Check(OnScreen(session.Handle(),second),"reconnecting the selected screen restores its island");
             session.HandlePage(select(64));
@@ -1976,14 +2033,18 @@ void Scenario(){
                 "a stale screen selection is rejected without changing the saved policy");
             session.Shutdown();Check(IslandWindows().empty(),"shutting down releases the entire display group");
         }
+        connected={second,first};
         shell::DynamicIslandSession restored(GetModuleHandleW(nullptr),screenOptions,&screenFiles);
-        Check(restored.Restore()&&State(restored)["screen"]==2&&OnScreen(restored.Handle(),second),"the selected screen survives restart");
+        Check(restored.Restore()&&State(restored)["screen"]==1&&OnScreen(restored.Handle(),second),"the selected screen survives restart with a reordered inventory");
+        connected={first,second};restored.HandlePage(PageCommand::Ready);
         restored.HandlePage(PageCommand::IslandResetAppearance);
         Check(State(restored)["screen"]==2,"appearance reset preserves the display policy");
         restored.HandlePage(PageCommand::IslandReset);Pump(80);
         Check(State(restored)["screen"]==2&&IslandWindows().size()==1&&OnScreen(restored.Handle(),second),
               "settings reset keeps the island on the selected screen");
         restored.HandlePage(select(0));Pump(80);
+        Check(!nlohmann::json::parse(screenFiles.values["screen-policy-display.json"]).contains("screenIdentity"),
+            "all-screen selection clears any physical monitor binding");
         const auto windows=IslandWindows();Check(windows.size()==2,"all-screen mode can be restored after reset");
         const auto other=*std::find_if(windows.begin(),windows.end(),[&](HWND hwnd){return hwnd!=restored.Handle();});
         SendMessageW(other,WM_CLOSE,0,0);
@@ -2317,14 +2378,49 @@ void Scenario(){
         window.SetTodoSource({});
         window.Stop();Check(window.Frame().pixels.empty(),"stop frees rendered bitmap");
     }
+    {
+        int edited=0;
+        platform::windows::IslandWindow hoverEditWindow(GetModuleHandleW(nullptr),{}, {}, [&](dynamic_island::ExpandedWidget widget,HWND){
+            if(widget==dynamic_island::ExpandedWidget::Countdown)++edited;
+        });
+        widget::Preferences prefs;prefs.enabled=true;
+        platform::windows::IslandDisplay display;display.autoHide=false;display.expandedWidgets={dynamic_island::ExpandedWidget::Countdown};
+        Check(hoverEditWindow.Start(prefs,display),"start countdown island for explicit-edit interaction check");
+        hoverEditWindow.Expand(true);hoverEditWindow.Settle();
+        const auto beforeHover=hoverEditWindow.Frame().pixels;
+        const auto hwnd=hoverEditWindow.Handle();const auto dpi=static_cast<int>(GetDpiForWindow(hwnd));
+        SendMessageW(hwnd,WM_MOUSEMOVE,0,MAKELPARAM(IslandPx(120,dpi),IslandPx(80,dpi)));
+        Pump(650,hwnd);hoverEditWindow.Settle();
+        Check(hoverEditWindow.Frame().pixels==beforeHover,"hovering over an editable island widget no longer opens an edit hint");
+        Click(hwnd,120,80);
+        Check(edited==1,"clicking the countdown still opens its explicit editor");
+        hoverEditWindow.Stop();
+    }
     CoUninitialize();std::cout<<"PASS island model, native input, persistence, rollback, lifecycle and rendering\n";
 }
+}
+void CheckRemoteMessageFeed(){
+    using namespace platform::windows;
+    constexpr std::int64_t now=1800000000;
+    const auto valid=ParseRemoteIslandMessageFeed(
+        R"({"version":1,"message":{"id":"msg-001","title":"Lume 消息","body":"服务端下发的通知","expiresAt":1800000600}})",now);
+    Check(valid&&valid->id=="msg-001"&&valid->title=="Lume 消息"&&valid->body=="服务端下发的通知",
+        "remote Lume messages parse title, body and stable id");
+    Check(!ParseRemoteIslandMessageFeed(
+        R"({"version":1,"message":{"id":"expired","title":"过期","body":"忽略","expiresAt":1799999999}})",now),
+        "expired remote Lume messages are ignored");
+    Check(!ParseRemoteIslandMessageFeed(
+        R"({"version":1,"message":{"id":"bad/id","title":"Lume","body":"忽略","expiresAt":1800000600}})",now),
+        "remote Lume message ids reject path characters");
+    Check(!ParseRemoteIslandMessageFeed(R"({"version":2,"message":null})",now),
+        "unsupported remote Lume message feeds are ignored");
 }
 int main(int argc,char** argv){
     const bool browserOnly=argc==2&&std::strcmp(argv[1],"--browser-overlay-only")==0;
     const bool autoPopupOnly=argc==2&&std::strcmp(argv[1],"--auto-popup-only")==0;
     const bool historyOnly=argc==2&&std::strcmp(argv[1],"--reminder-history-only")==0;
     if(argc!=1&&!browserOnly&&!autoPopupOnly&&!historyOnly)return 2;
+    CheckRemoteMessageFeed();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto name=L"LumeIslandTest-"+std::to_wstring(GetCurrentProcessId());
     HDESK desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);Check(desktop!=nullptr,"create isolated desktop");

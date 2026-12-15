@@ -71,11 +71,26 @@ test('dock-state messages are validated strictly',()=>{
   assert.ok(validDockState(snapshot({saved:true,result:'applied',loadStatus:'loaded'})));
 });
 
+test('Dock pairs screen labels with models from the host and clears stale names',()=>{
+  const fields={screen:2,screenCount:2};
+  const message=snapshot({...fields,screenNames:['Dell','BenQ <PD> & "2"']});
+  assert.ok(validHostMessage(message));
+  const state=reduce(initialState(),{type:'host',message});
+  const markup=dockPage(state,'settings');
+  assert.match(markup,/data-dock-screen="1"[^>]*title="屏幕 1 · Dell"/);
+  assert.match(markup,/data-settings-screen-name>屏幕 2 · BenQ &lt;PD&gt; &amp; &quot;2&quot;<\/p>/);
+  assert.doesNotMatch(markup,/<PD>/);
+  for(const screenNames of [['Dell'],[42,'BenQ'],['Dell','x'.repeat(129)],null])
+    assert.equal(validHostMessage(snapshot({...fields,screenNames})),false);
+  const old=reduce(state,{type:'host',message:snapshot(fields)});
+  assert.doesNotMatch(dockPage(old,'settings'),/Dell|BenQ/);
+});
+
 test('dock state reducer tracks saving, results and errors',()=>{
   let state=reduce(initialState(),{type:'request',scope:'dock',key:'enabled',value:true});
   assert.equal(state.dockStatus,'saving');
   state=reduce(state,{type:'host',message:snapshot({enabled:true,running:true,pinned:2,result:'applied',saved:true,loadStatus:'loaded'})});
-  assert.equal(state.dockStatus,'saved');assert.deepEqual(state.dock,{screen:1,screenCount:1,enabled:true,running:true,material:'liquid-glass',reflection:false,reflectionRatio:50,reflectionTransparency:50,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:400,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,summonEnabled:false,summonMode:'shortcut',summonShortcutCode:0,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:2,added:0});
+  assert.equal(state.dockStatus,'saved');assert.deepEqual(state.dock,{screen:1,screenCount:1,enabled:true,running:true,material:'liquid-glass',reflection:false,reflectionRatio:50,reflectionTransparency:50,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:400,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,showNotificationArea:true,summonEnabled:false,summonMode:'shortcut',summonShortcutCode:0,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:2,added:0});
   state=reduce(state,{type:'host',message:snapshot({error:'limit'})});
   assert.equal(state.dockStatus,'error');assert.match(dockStatus(state),/上限/);
   assert.equal(reduce(initialState(),{type:'unavailable',scope:'all'}).dockStatus,'unavailable');
@@ -100,6 +115,35 @@ test('Dock running-area state defaults on for old snapshots and accepts only exp
   assert.equal(bridge.send('dock','showRunning'),false);
   assert.equal(bridge.send('dock','showRunning',false,'extra'),false);
   assert.deepEqual(sent,['v1|dock|showRunning|true','v1|dock|showRunning|false']);
+});
+
+test('Dock system tray uses independent confirmed settings and a boolean wire command',()=>{
+  const oldHost=reduce(initialState(),{type:'host',message:snapshot()});
+  assert.equal(oldHost.dock.showNotificationArea,true);
+  const pending=reduce(oldHost,{type:'request',scope:'dock',key:'showNotificationArea',value:false});
+  assert.equal(pending.dock.showNotificationArea,true);
+  const result=snapshot({systemTray:true,showNotificationArea:false,result:'applied',saved:true,loadStatus:'loaded'});
+  assert.equal(validHostMessage(result),true);
+  assert.equal(validHostMessage(snapshot({showNotificationArea:'false'})),false);
+  const state=reduce(pending,{type:'host',message:result});
+  assert.equal(state.dockStatus,'saved');
+  assert.equal(state.dock.showNotificationArea,false);
+  assert.equal(state.dock.systemTray,true);
+  try {
+    for(const [language,label] of [['zh-CN','系统托盘'],['en','System tray']]){
+      setLanguage(language);
+      const markup=dockPage(state,'settings');
+      const switchFor=action=>markup.match(new RegExp(`<button[^>]*data-action="${action}"[^>]*>`))?.[0]||'';
+      assert.match(switchFor('dock-show-notification-area'),new RegExp(`aria-label="${label}"`));
+      assert.match(switchFor('dock-show-notification-area'),/aria-checked="false"/);
+      assert.match(switchFor('dock-system-tray'),/aria-checked="true"/);
+    }
+  } finally {setLanguage('zh-CN');}
+  const sent=[],bridge=createBridge({postMessage:value=>sent.push(value)});
+  assert.equal(bridge.send('dock','showNotificationArea',true),true);
+  assert.equal(bridge.send('dock','showNotificationArea',false),true);
+  assert.equal(bridge.send('dock','showNotificationArea','false'),false);
+  assert.deepEqual(sent,['v1|dock|showNotificationArea|true','v1|dock|showNotificationArea|false']);
 });
 
 test('Dock running-area changes wait for acknowledgement, preserve failures and reset on confirmation',()=>{

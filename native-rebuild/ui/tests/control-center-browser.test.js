@@ -34,11 +34,11 @@ const desktop={wifi:{available:true,on:true,ssid:'Home-5G',signal:90},ethernet:f
   hotspot:{available:true,on:false,reason:''},airplane:{available:true,on:false},
   audio:{available:true,volume:40,muted:false,output:'a',outputs:[{id:'a',name:'Speakers (Realtek Audio)'},{id:'b',name:'DELL G2725D (NVIDIA High Definition Audio)'}]},
   brightness:{available:true,level:54,display:'\\\\.\\DISPLAY1',displays:[{id:'\\\\.\\DISPLAY1',name:'BenQ PD2706QN'},{id:'\\\\.\\DISPLAY2',name:'DELL G2725D'}]},
-  battery:{available:false,percent:0,charging:false},tray:true,accent:'#0067c0'};
+  battery:{available:false,percent:0,charging:false},accent:'#0067c0'};
 // A wired desktop with no wireless hardware and a monitor without DDC/CI.
 const wired={...desktop,wifi:{available:false,on:false,ssid:'',signal:0},ethernet:true,bluetooth:{available:false,on:false},
   hotspot:{available:false,on:false,reason:'hardware'},airplane:{available:false,on:false},
-  brightness:{available:false,level:0,display:'',displays:[]},audio:{...desktop.audio,outputs:[desktop.audio.outputs[0]]},tray:false};
+  brightness:{available:false,level:0,display:'',displays:[]},audio:{...desktop.audio,outputs:[desktop.audio.outputs[0]]}};
 // A laptop: internal panel, battery, Wi-Fi off, hotspot without a network.
 const laptop={...desktop,wifi:{available:true,on:false,ssid:'',signal:0},hotspot:{available:false,on:false,reason:'no-network'},
   battery:{available:true,percent:76,charging:true},brightness:{available:true,level:80,display:'\\\\.\\DISPLAY1',displays:[{id:'\\\\.\\DISPLAY1',name:'内置显示器'}]}};
@@ -72,7 +72,6 @@ test('control center renders every machine profile and sends commands',{skip:pro
       if(name==='wired'){
         assert.equal(await tab.locator('[data-cc-toggle][aria-disabled="true"]').count(),4,'missing radios are disabled, not broken');
         assert.equal(await tab.locator('[data-cc-range="brightness"]').count(),0,'no brightness slider without support');
-        assert.equal(await tab.locator('[data-cc-tray]').count(),0,'no tray row when the overflow cannot open');
         await tab.locator('[data-cc-toggle="wifi"]').dispatchEvent('click');
         assert.equal(await tab.evaluate(()=>window.ccHost.sent.filter(m=>m.action==='set').length),0,'disabled tiles send nothing');
         assert.match(await tab.textContent('.cc-chip'),/以太网/);
@@ -85,13 +84,11 @@ test('control center renders every machine profile and sends commands',{skip:pro
         await tab.click('[data-cc-choose="output"][data-id="b"]');
         await tab.fill('[data-cc-range="volume"]','70');
         await tab.click('[data-cc-mute]');
-        await tab.click('[data-cc-tray]');
         const sent=await tab.evaluate(()=>window.ccHost.sent.filter(m=>m.action!=='size'&&m.action!=='ready'));
         assert.deepEqual(sent.find(m=>m.key==='bluetooth'),{version:1,scope:'control-center',action:'set',key:'bluetooth',value:false});
         assert.ok(sent.some(m=>m.key==='output'&&m.value==='b'));
         assert.ok(sent.some(m=>m.key==='volume'&&m.value===70));
         assert.ok(sent.some(m=>m.key==='mute'&&m.value===true));
-        assert.ok(sent.some(m=>m.action==='tray'));
         await tab.keyboard.press('Escape');
         assert.ok(await tab.evaluate(()=>window.ccHost.sent.some(m=>m.action==='close')));
       }

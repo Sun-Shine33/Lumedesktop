@@ -32,7 +32,6 @@ struct State {
     std::vector<Choice> displays; // only displays whose brightness can be set
     bool batteryAvailable = false, charging = false;
     int battery = 0;
-    bool trayAvailable = false;   // the taskbar notification overflow can be opened
 };
 // display: selected display (empty picks the first adjustable one).
 // readBrightness=false keeps the cached value (DDC/CI reads are slow).
@@ -44,7 +43,7 @@ bool SetVolume(int percent);
 bool SetMute(bool muted);
 bool SetOutput(const std::wstring& id);
 bool SetBrightness(const std::wstring& display, int percent);
-// Opens the taskbar's notification-icon overflow and moves it so its bottom
-// edge sits at `anchor` (screen point, horizontally centred). Runs on any thread.
-bool OpenTrayOverflow(POINT anchor);
+enum class TrayPlacement { Above, Below, Left, Right };
+// Opens the native notification overflow next to an anchor in screen pixels.
+bool OpenTrayOverflow(POINT anchor, TrayPlacement placement = TrayPlacement::Below);
 }  // namespace lume::platform::windows::control_center

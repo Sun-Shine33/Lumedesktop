@@ -45,7 +45,7 @@ function installNotificationFixture({defaults,language}){
   };
   window.chrome={webview:{addEventListener(type,listener){if(type==='message')listeners.add(listener);},removeEventListener(type,listener){if(type==='message')listeners.delete(listener);},
     postMessage(command){commands.push(command);
-      if(command==='v1|ready')queueMicrotask(()=>{receive({version:1,type:'app-settings-state',revision:1,language,balancedMode:true,autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}});receive(island);snapshot();receive({version:1,type:'navigate',page:'dynamicIsland'});});
+      if(command==='v1|ready')queueMicrotask(()=>{receive({version:1,type:'app-settings-state',revision:1,language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}});receive(island);snapshot();receive({version:1,type:'navigate',page:'dynamicIsland'});});
       else if(command?.scope==='island-notifications'){
         if(command.action==='snapshot')queueMicrotask(()=>snapshot());
         else if(command.action==='authorize'){runtime.qq='requesting';queueMicrotask(()=>snapshot({result:'applied'}));}

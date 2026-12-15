@@ -885,6 +885,65 @@ select {
 .wallpaper-grid {
   min-height: 0;
 }
+.wallpaper-transfers {
+  color: var(--ui-text, inherit);
+}
+.wallpaper-transfers h2 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.wallpaper-transfers ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wallpaper-transfer {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  border-radius: 12px;
+  background: var(--ui-surface, rgba(255, 255, 255, 0.04));
+}
+.wallpaper-transfer-thumb {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 30px;
+  border-radius: 5px;
+  background: var(--ui-control, rgba(255, 255, 255, 0.08));
+  overflow: hidden;
+}
+.wallpaper-transfer-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.wallpaper-transfer-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wallpaper-transfer-status {
+  color: var(--ui-muted, rgba(255, 255, 255, 0.7));
+  font-variant-numeric: tabular-nums;
+}
+.wallpaper-transfer-cancel {
+  padding: 5px 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+.wallpaper-transfer-cancel:hover:not(:disabled) {
+  background: var(--ui-control, rgba(255, 255, 255, 0.1));
+}
+.wallpaper-transfer-cancel:disabled { opacity: 0.5; }
 .wallpaper-card-placeholder {
   position: absolute;
   inset: 0;

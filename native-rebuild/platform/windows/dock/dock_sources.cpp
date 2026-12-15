@@ -1,6 +1,7 @@
 #include "platform/windows/dock/dock_sources.h"
 #include "platform/windows/dock/dock_animation_targets.h"
 #include "platform/windows/lume_window_ids.h"
+#include "platform/windows/organizer/organizer_drop_target.h"
 #include "platform/windows/organizer/organizer_text.h"
 #include "platform/windows/shell_location.h"
 #include "platform/windows/windows_settings.h"
@@ -429,31 +430,49 @@ bool IsRecycleBin(const std::string& path) {
     return same;
 }
 
-bool Recycle(HWND owner, const std::vector<std::string>& paths) {
-    std::vector<PIDLIST_ABSOLUTE> ids;
+bool CanRecycle(const std::string& path) {
+    const auto normalized = organizer::NormalizeLocalPath(path);
+    if (!normalized || *normalized != path || path.size() <= 3) return false;
+    const auto wide = OrganizerWide(path);
+    if (wide.empty() || wide.find_first_of(L"<>\"|?*") != std::wstring::npos) return false;
+    for (std::size_t at = 3; at < wide.size();) {
+        const auto slash = wide.find(L'\\', at);
+        const auto stop = slash == std::wstring::npos ? wide.size() : slash;
+        if (wide[stop - 1] == L'.' || wide[stop - 1] == L' ') return false;
+        at = stop + 1;
+    }
+    const wchar_t root[]{wide[0], L':', L'\\', L'\0'};
+    const auto drive = GetDriveTypeW(root);
+    if (drive != DRIVE_FIXED && drive != DRIVE_REMOVABLE) return false;
+    const auto attributes = GetFileAttributesW(wide.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_SYSTEM) || IsWindowsSettings(path))
+        return false;
+    return !EndsWithLnk(wide) || (!IsManagedShellLocationShortcut(path) && !IsRecycleBin(path) &&
+        !DockShellLocation(OrganizerWide(ShortcutTarget(path))));
+}
+
+std::vector<std::string> Recycle(HWND /*owner*/, const std::vector<std::string>& paths) {
+    using Microsoft::WRL::ComPtr;
+    std::vector<std::string> recycled;
+    ComPtr<IShellItem> bin;
+    if (paths.empty() || FAILED(SHGetKnownFolderItem(FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT, nullptr,
+                                                    IID_PPV_ARGS(&bin)))) return recycled;
+    std::set<std::string> seen;
     for (const auto& path : paths) {
-        PIDLIST_ABSOLUTE id = nullptr;
-        // The Recycle Bin shortcut itself and anything already gone are skipped.
-        if (IsRecycleBin(path) || FAILED(SHParseDisplayName(OrganizerWide(path).c_str(), nullptr, &id, 0, nullptr)) || !id) continue;
-        ids.push_back(id);
+        if (!CanRecycle(path) || !seen.insert(PathKey(path)).second) continue;
+        ComPtr<IShellItem> source, parent, destination;
+        ComPtr<ITransferSource> transfer;
+        SFGAOF attributes = 0;
+        if (FAILED(SHCreateItemFromParsingName(OrganizerWide(path).c_str(), nullptr, IID_PPV_ARGS(&source))) ||
+            FAILED(source->GetAttributes(SFGAO_FILESYSTEM, &attributes)) || !(attributes & SFGAO_FILESYSTEM) ||
+            FAILED(source->GetParent(&parent)) ||
+            FAILED(parent->BindToHandler(nullptr, BHID_Transfer, IID_PPV_ARGS(&transfer)))) continue;
+        // This operation only recycles. A storage provider that cannot recycle
+        // must leave the source in place; do not retry through a delete API.
+        if (SUCCEEDED(transfer->RecycleItem(source.Get(), bin.Get(), TSF_NORMAL, &destination)) && destination)
+            recycled.push_back(path);
     }
-    struct Free { std::vector<PIDLIST_ABSOLUTE>& ids; ~Free() { for (auto id : ids) CoTaskMemFree(id); } } free{ids};
-    if (ids.empty()) return false;
-    IShellItemArray* items = nullptr;
-    if (FAILED(SHCreateShellItemArrayFromIDLists(static_cast<UINT>(ids.size()),
-            const_cast<PCIDLIST_ABSOLUTE_ARRAY>(reinterpret_cast<const PCIDLIST_ABSOLUTE*>(ids.data())), &items)) || !items) return false;
-    IFileOperation* operation = nullptr;
-    bool ok = false;
-    if (SUCCEEDED(CoCreateInstance(CLSID_FileOperation, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&operation))) && operation) {
-        BOOL aborted = FALSE;
-        ok = SUCCEEDED(operation->SetOwnerWindow(owner)) &&
-             SUCCEEDED(operation->SetOperationFlags(FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOFX_ADDUNDORECORD)) &&
-             SUCCEEDED(operation->DeleteItems(items)) && SUCCEEDED(operation->PerformOperations()) &&
-             SUCCEEDED(operation->GetAnyOperationsAborted(&aborted)) && !aborted;
-        operation->Release();
-    }
-    items->Release();
-    return ok;
+    return recycled;
 }
 
 ULONG WatchDesktop(HWND window, UINT message) {

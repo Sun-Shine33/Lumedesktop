@@ -33,6 +33,7 @@ std::optional<WallpaperPageCommand> ParseWallpaperPageJson(std::wstring_view inp
         else if(name=="import")command.action=WallpaperAction::Import;
         else if(name=="stopAll")command.action=WallpaperAction::StopAll;
         else if(name=="cancel")command.action=WallpaperAction::Cancel;
+        else if(name=="cancelDownload"){command.action=WallpaperAction::CancelDownload;hasId=true;}
         else if(name=="preview"){command.action=WallpaperAction::Preview;hasId=true;}
         else if(name=="endPreview")command.action=WallpaperAction::EndPreview;
         else if(name=="download"){command.action=WallpaperAction::Download;hasId=true;}

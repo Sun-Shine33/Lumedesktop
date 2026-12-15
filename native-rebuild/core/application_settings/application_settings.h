@@ -6,16 +6,40 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace lume::application_settings {
-inline constexpr char CurrentVersion[] = "1.1.6";
+inline constexpr char CurrentVersion[] = "1.1.7";
 inline constexpr char NativeRuntime[] = "native-win32";
 inline constexpr char NativeChannel[] = "native-verification";
 inline constexpr char ManifestUrl[] = "https://lumedesktop.com/updates.json";
 
 struct Preferences {
     std::string language = "zh-CN";
+    struct PerformanceSettings {
+        std::string fullscreenBehavior = "pause";
+        std::string focusBehavior = "ignore";
+        std::string batteryBehavior = "ignore";
+        std::string powerSaverBehavior = "ignore";
+        std::string remoteDesktopBehavior = "pause";
+        bool restartAfterLockScreen = false;
+        std::string displayPausePolicy = "per-display";
+        std::string algorithm = "grid";
+
+        bool operator==(const PerformanceSettings& other) const noexcept {
+            return fullscreenBehavior == other.fullscreenBehavior &&
+                focusBehavior == other.focusBehavior && batteryBehavior == other.batteryBehavior &&
+                powerSaverBehavior == other.powerSaverBehavior &&
+                remoteDesktopBehavior == other.remoteDesktopBehavior &&
+                restartAfterLockScreen == other.restartAfterLockScreen &&
+                displayPausePolicy == other.displayPausePolicy && algorithm == other.algorithm;
+        }
+        bool operator!=(const PerformanceSettings& other) const noexcept { return !(*this == other); }
+    };
+    // Read-only migration compatibility for code that still inspects old snapshots.
+    // It is never emitted in the current settings format or sent to the UI.
     bool balancedMode = true;
     bool autostart = true;
     // Empty follows the installation folder; a value overrides the wallpaper
@@ -26,7 +50,18 @@ struct Preferences {
     std::vector<std::string> gamePrograms;
     std::string uiTheme = "dark-violet";
     bool updateReminders = true;
+    PerformanceSettings performanceSettings;
 };
+inline bool IsValidPerformanceSettings(const Preferences::PerformanceSettings& settings) noexcept {
+    const auto validBehavior = [](const std::string& value) {
+        return value == "pause" || value == "ignore";
+    };
+    return validBehavior(settings.fullscreenBehavior) && validBehavior(settings.focusBehavior) &&
+        validBehavior(settings.batteryBehavior) && validBehavior(settings.powerSaverBehavior) &&
+        validBehavior(settings.remoteDesktopBehavior) &&
+        (settings.displayPausePolicy == "per-display" || settings.displayPausePolicy == "all") &&
+        (settings.algorithm == "foreground" || settings.algorithm == "all" || settings.algorithm == "grid");
+}
 enum class ReadStatus { Missing, Loaded, Failed };
 struct FileRead {
     ReadStatus status = ReadStatus::Missing;
@@ -73,6 +108,8 @@ struct Snapshot {
     // Resolved for display only; filled by the host before serializing.
     std::string dataDirectory;
     std::string wallpaperDirectory;
+    std::string pendingDataDirectory;
+    std::string dataDirectoryError;
     bool busy = false;
     std::string error;
     UpdateState update;
@@ -111,8 +148,22 @@ std::wstring SerializeSnapshot(const Snapshot& snapshot);
 class Service final {
 public:
     Service(IPreferencesFile& file, IStartupRegistration& startup, std::wstring executable,
-            std::function<bool(bool)> applyBalancedMode, const Cancellation* cancellation = nullptr,
+            std::function<bool(const Preferences::PerformanceSettings&)> applyPerformanceSettings,
+            const Cancellation* cancellation = nullptr,
             bool restoreStartup = true);
+    template <typename LegacyApply,
+              std::enable_if_t<std::is_invocable_r_v<bool, LegacyApply&, bool>, int> = 0>
+    Service(IPreferencesFile& file, IStartupRegistration& startup, std::wstring executable,
+            LegacyApply applyBalancedMode, const Cancellation* cancellation = nullptr,
+            bool restoreStartup = true)
+        : Service(file, startup, std::move(executable),
+            std::function<bool(const Preferences::PerformanceSettings&)>(
+                [legacy = std::move(applyBalancedMode)](const Preferences::PerformanceSettings& settings) mutable {
+                    if constexpr (std::is_convertible_v<LegacyApply&, bool>) {
+                        if (!legacy) return false;
+                    }
+                    return legacy(settings.fullscreenBehavior == "pause");
+                }), cancellation, restoreStartup) {}
     bool LoadPreferences();
     bool Load();
     bool Restore();
@@ -120,6 +171,7 @@ public:
     bool SetUiTheme(const std::string& theme);
     bool SetInterfaceScale(int percent);
     bool SetGamePrograms(std::vector<std::string> programs);
+    bool SetPerformanceSettings(const Preferences::PerformanceSettings& settings);
     bool SetBalancedMode(bool enabled);
     bool SetAutostart(bool enabled);
     bool SetUpdateReminders(bool enabled);
@@ -137,19 +189,19 @@ private:
     bool ReadStartup(StartupEntry& entry);
     void ObserveStartup(const StartupEntry& entry);
     bool RollbackStartup(const StartupEntry& entry, const StartupEntry& expected);
-    bool ApplyBalanced(bool enabled) noexcept;
+    bool ApplyPerformanceSettings(const Preferences::PerformanceSettings& settings) noexcept;
     void RefreshError();
     void Fail(const char* error);
     IPreferencesFile& file_;
     IStartupRegistration& startup_;
     std::wstring executable_;
     std::optional<std::wstring> command_;
-    std::function<bool(bool)> applyBalancedMode_;
+    std::function<bool(const Preferences::PerformanceSettings&)> applyPerformanceSettings_;
     Snapshot state_;
     const Cancellation* cancellation_ = nullptr;
     std::string storageError_;
     std::string operationError_;
-    std::string balancedRuntimeError_;
+    std::string performanceRuntimeError_;
     std::string startupRuntimeError_;
     bool autostartIntent_ = true;
     bool initializeAutostart_ = false;

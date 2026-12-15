@@ -11,7 +11,7 @@ struct Network {
     int signal = 0;              // 0-100
     bool secured = false, connected = false, known = false;  // known: a saved profile exists
 };
-std::vector<Network> Networks();
+std::vector<Network> Networks(DWORD* error = nullptr);
 // Asks the adapter for a fresh scan; Networks() reflects it a few seconds later.
 void ScanNetworks();
 enum class ConnectResult { Started, NeedsPassword, Unsupported, Failed };
@@ -31,7 +31,11 @@ struct Device {
     bool paired = false;
 };
 std::vector<Device> PairedDevices();
-std::vector<Device> BluetoothDevices();
+struct BluetoothDeviceList {
+    std::vector<Device> devices;
+    bool incomplete = false;
+};
+BluetoothDeviceList BluetoothDevices();
 bool PairDevice(const std::wstring& id);
 
 // The Windows accent color the panel uses for "on" (0xRRGGBB): the darker

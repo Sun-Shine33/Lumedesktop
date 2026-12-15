@@ -23,11 +23,12 @@ struct Job {
 bool SavesPreferences(const Job& job) {
     return !job.restore && (job.command.action == ApplicationSettingsAction::Language ||
         job.command.action == ApplicationSettingsAction::UiTheme ||
-        job.command.action == ApplicationSettingsAction::BalancedMode ||
+        job.command.action == ApplicationSettingsAction::PerformanceSettings ||
         job.command.action == ApplicationSettingsAction::ChooseGame || job.command.action == ApplicationSettingsAction::RemoveGame ||
         job.command.action == ApplicationSettingsAction::InterfaceScale ||
         job.command.action == ApplicationSettingsAction::Autostart ||
         job.command.action == ApplicationSettingsAction::UpdateReminders ||
+        job.command.action == ApplicationSettingsAction::ChooseDataDirectory ||
         job.command.action == ApplicationSettingsAction::SetWallpaperDirectory);
 }
 struct UpdateCompletion {
@@ -63,8 +64,10 @@ std::string ChooseSettingsPath(HWND owner, const wchar_t* title, const std::stri
                 if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
                     const int bytes = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
                     if (bytes > 0) {
-                        chosen.resize(static_cast<std::size_t>(bytes - 1));
-                        WideCharToMultiByte(CP_UTF8, 0, path, -1, chosen.data(), bytes, nullptr, nullptr);
+                        chosen.resize(static_cast<std::size_t>(bytes));
+                        if (WideCharToMultiByte(CP_UTF8, 0, path, -1, chosen.data(), bytes, nullptr, nullptr))
+                            chosen.pop_back();
+                        else chosen.clear();
                     }
                     CoTaskMemFree(path);
                 }
@@ -76,16 +79,21 @@ std::string ChooseSettingsPath(HWND owner, const wchar_t* title, const std::stri
     if (SUCCEEDED(initialized)) CoUninitialize();
     return chosen;
 }
+struct DirectoryChoice {
+    std::string pending, error;
+};
 struct Completion {
     Snapshot snapshot;
     std::optional<UpdateCompletion> update;
+    std::optional<DirectoryChoice> directory;
 };
 struct UpdateCallbacks {
     bool active = true;
     ApplicationSettingsSession::UpdateObserver observer;
 };
 void SetSessionError(Snapshot& snapshot, const char* error) {
-    if (snapshot.error == "balanced-rollback" || snapshot.error == "balanced-runtime") return;
+    if (snapshot.error == "performance-rollback" || snapshot.error == "performance-runtime" ||
+        snapshot.error == "balanced-rollback" || snapshot.error == "balanced-runtime") return;
     snapshot.error = error;
 }
 }
@@ -115,22 +123,29 @@ struct ApplicationSettingsSession::Impl {
     bool workerRunning = false, active = false, activePreference = false, restoreRequested = false;
     // Resolved once per preference change; the page reads them from every state.
     std::string dataRoot, wallpaperRoot;
+    DirectoryChoice dataChoice;
     std::function<std::string(const std::string&)> wallpaperResolver;
-    std::function<bool(const std::string&)> setDataDirectory;
+    std::function<std::string(const std::string&)> chooseDataDirectory;
+    std::function<std::string(const std::string&, std::string&)> setDataDirectory;
     void RefreshPaths() {
         wallpaperRoot = wallpaperResolver ? wallpaperResolver(snapshot.preferences.wallpaperDirectory)
                                           : std::string{};
     }
     Snapshot WithPaths(Snapshot value) const {
         value.dataDirectory = dataRoot;
+        value.pendingDataDirectory = dataChoice.pending;
+        value.dataDirectoryError = dataChoice.error;
         value.wallpaperDirectory = wallpaperRoot;
         return value;
     }
 
-    Impl(HINSTANCE module, ApplicationSettingsOptions options, Notify callback, std::function<bool(bool)> apply)
+    Impl(HINSTANCE module, ApplicationSettingsOptions options, Notify callback,
+         std::function<bool(const application_settings::Preferences::PerformanceSettings&)> apply)
         : instance(module ? module : GetModuleHandleW(nullptr)), notify(std::move(callback)) {
         namespace windows = platform::windows;
         dataRoot = std::move(options.dataDirectory);
+        dataChoice = {std::move(options.pendingDataDirectory), std::move(options.dataDirectoryError)};
+        chooseDataDirectory = std::move(options.testPorts.chooseDataDirectory);
         wallpaperResolver = std::move(options.wallpaperDirectory);
         setDataDirectory = std::move(options.setDataDirectory);
         file = options.testPorts.preferencesFile ? std::move(options.testPorts.preferencesFile)
@@ -202,8 +217,15 @@ struct ApplicationSettingsSession::Impl {
             std::lock_guard<std::mutex> lock(mutex);
             if (cancellation.cancelled || (!completed && !progressSnapshot)) return;
             const auto revision = snapshot.revision + 1;
+            const bool dataSelection = completed && completed->directory;
             if (completed) {
-                snapshot = std::move(completed->snapshot);
+                if (completed->directory) {
+                    // This setting lives outside the preferences file. Keep the
+                    // active root and any outstanding service error unchanged.
+                    auto& result = *completed->directory;
+                    if (result.error.empty()) dataChoice.pending = std::move(result.pending);
+                    dataChoice.error = std::move(result.error);
+                } else snapshot = std::move(completed->snapshot);
                 update = std::move(completed->update);
                 completed.reset();
                 KillTimer(window, CompletionTimer);
@@ -211,7 +233,7 @@ struct ApplicationSettingsSession::Impl {
             } else snapshot = std::move(*progressSnapshot);
             progressSnapshot.reset();
             snapshot.revision = revision;
-            RefreshPaths();
+            if (!dataSelection) RefreshPaths();
             json = application_settings::SerializeSnapshot(WithPaths(snapshot));
             callback = notify;
         }
@@ -271,8 +293,14 @@ struct ApplicationSettingsSession::Impl {
         Completion completedJob;
         if (job.restore) service->Restore();
         else switch (job.command.action) {
+        case ApplicationSettingsAction::ChooseDataDirectory: {
+            auto& choice = completedJob.directory.emplace();
+            try {
+                choice.error = setDataDirectory(job.command.directory, choice.pending);
+            } catch (...) { choice.error = "data-directory-save"; }
+            return completedJob;
+        }
         case ApplicationSettingsAction::ChooseWallpaperDirectory:
-        case ApplicationSettingsAction::ChooseDataDirectory:
         case ApplicationSettingsAction::PreviewInterfaceScale:
             break;
         case ApplicationSettingsAction::Language: service->SetLanguage(job.command.language); break;
@@ -294,7 +322,8 @@ struct ApplicationSettingsSession::Impl {
             service->SetGamePrograms(std::move(programs));
             break;
         }
-        case ApplicationSettingsAction::BalancedMode: service->SetBalancedMode(job.command.flag); break;
+        case ApplicationSettingsAction::PerformanceSettings:
+            service->SetPerformanceSettings(job.command.performanceSettings); break;
         case ApplicationSettingsAction::Autostart: service->SetAutostart(job.command.flag); break;
         case ApplicationSettingsAction::UpdateReminders: service->SetUpdateReminders(job.command.flag); break;
         case ApplicationSettingsAction::SetWallpaperDirectory:
@@ -442,7 +471,8 @@ struct ApplicationSettingsSession::Impl {
     }
 };
 ApplicationSettingsSession::ApplicationSettingsSession(HINSTANCE instance, ApplicationSettingsOptions options,
-    Notify notify, std::function<bool(bool)> apply)
+    Notify notify,
+    std::function<bool(const application_settings::Preferences::PerformanceSettings&)> apply)
     : impl_(std::make_unique<Impl>(instance, std::move(options), std::move(notify), std::move(apply))) {}
 ApplicationSettingsSession::~ApplicationSettingsSession() = default;
 bool ApplicationSettingsSession::Restore() { return impl_->Enqueue({true, {}}); }
@@ -467,10 +497,14 @@ std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::App
         return State();
     }
     case ApplicationSettingsAction::ChooseDataDirectory: {
-        const auto chosen = ChooseSettingsPath(owner ? owner : impl_->window, L"选择用户数据目录", impl_->dataRoot);
-        if (chosen.empty() || !impl_->setDataDirectory) return State();
-        // Persisted now, moved at the next launch; the current folder stays in use.
-        impl_->setDataDirectory(chosen);
+        if (!impl_->setDataDirectory || HasWork()) return State();
+        const auto initial = impl_->dataChoice.pending.empty() ? impl_->dataRoot : impl_->dataChoice.pending;
+        ui::ApplicationSettingsPageCommand selection;
+        selection.action = ApplicationSettingsAction::ChooseDataDirectory;
+        selection.directory = impl_->chooseDataDirectory ? impl_->chooseDataDirectory(initial)
+            : ChooseSettingsPath(owner ? owner : impl_->window,
+                Preferences().language == "en" ? L"Select user data folder" : L"选择用户数据目录", initial);
+        if (!selection.directory.empty()) impl_->Enqueue({false, std::move(selection)});
         return State();
     }
     case ApplicationSettingsAction::ChooseGame: {
@@ -479,13 +513,15 @@ std::optional<std::wstring> ApplicationSettingsSession::HandlePage(const ui::App
         if (!next.directory.empty()) impl_->Enqueue({false,std::move(next)});
         return State();
     }
+    case ApplicationSettingsAction::PreviewInterfaceScale:
+    case ApplicationSettingsAction::BalancedMode:
+        return {};
     case ApplicationSettingsAction::RemoveGame:
     case ApplicationSettingsAction::Language:
     case ApplicationSettingsAction::UiTheme:
     case ApplicationSettingsAction::SetWallpaperDirectory:
     case ApplicationSettingsAction::InterfaceScale:
-    case ApplicationSettingsAction::PreviewInterfaceScale:
-    case ApplicationSettingsAction::BalancedMode:
+    case ApplicationSettingsAction::PerformanceSettings:
     case ApplicationSettingsAction::Autostart:
     case ApplicationSettingsAction::UpdateReminders:
     case ApplicationSettingsAction::CheckUpdate:
@@ -503,6 +539,9 @@ std::wstring ApplicationSettingsSession::State() const {
 application_settings::Preferences ApplicationSettingsSession::Preferences() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->snapshot.preferences;
+}
+application_settings::Preferences::PerformanceSettings ApplicationSettingsSession::PerformanceSettings() const {
+    return Preferences().performanceSettings;
 }
 bool ApplicationSettingsSession::BalancedMode() const { return Preferences().balancedMode; }
 void ApplicationSettingsSession::Shutdown() { impl_->Shutdown(); }

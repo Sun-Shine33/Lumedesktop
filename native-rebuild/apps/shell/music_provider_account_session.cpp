@@ -28,6 +28,10 @@ std::vector<std::string> LoginHosts(music::auth::Provider provider) {
 namespace {
 using namespace music::auth;
 constexpr std::uint64_t MaxCounter = 9007199254740991ULL;
+bool IsRuntimeError(std::string_view code) {
+    return code == "runtime-download" || code == "runtime-integrity" ||
+        code == "runtime-archive" || code == "runtime-archive-unavailable";
+}
 // The device each provider sees (QQ: "device", the MI 6 profile; Kugou: KUGOU_API_*;
 // NetEase: deviceId). Like Folia's qq-music-api, which keeps its device in a state
 // file apart from the login, it belongs to this install and outlives sign-outs:
@@ -86,7 +90,7 @@ bool PublicReply(const Reply& reply) {
         }
         return false;
     };
-    if (!statuses.count(reply.status) || (!errors.count(reply.error) && !credentialError()) ||
+    if (!statuses.count(reply.status) || (!errors.count(reply.error) && !IsRuntimeError(reply.error) && !credentialError()) ||
         (reply.phase != "" && reply.phase != "waiting" && reply.phase != "scanned" && reply.phase != "browser") ||
         (reply.loginMode != "qr" && reply.loginMode != "browser") ||
         !PublicText(reply.userId, 128) || !PublicText(reply.displayName, 256) ||
@@ -253,7 +257,7 @@ struct MusicProviderAccountSession::Impl {
         entry.request = command.request;
         if (command.action != "cancel") entry.initialized = true;
         entry.action = command.action;
-        if (command.action == "begin" || command.action == "refresh") preparationFailed = false;
+        if (command.action == "begin" || command.action == "refresh") preparationError.clear();
         if (command.action != "cancel") {
             entry.pending = true;
             entry.reply.status = "loading";
@@ -371,8 +375,8 @@ struct MusicProviderAccountSession::Impl {
                     if (cancelled()) return false;
                     // One failed download must not be repeated by the remaining
                     // providers' queued restores or by passive state delivery.
-                    if (action == "restore" && preparationFailed) {
-                        entry.reply = ErrorReply("runtime-download"); ChangedLocked(); return false;
+                    if (action == "restore" && !preparationError.empty()) {
+                        entry.reply = ErrorReply(preparationError); ChangedLocked(); return false;
                     }
                 }
                 const auto phase = [&](std::string_view value) {
@@ -390,11 +394,11 @@ struct MusicProviderAccountSession::Impl {
                 CheckCancelled(cancelled);
                 std::lock_guard lock(mutex);
                 if (cancelled()) return false;
-                runtimePrepared = true; preparationFailed = false;
+                runtimePrepared = true; preparationError.clear();
                 for (auto& pending : entries) {
                     if (pending.reply.status == "loading") pending.reply.phase.clear();
                     // Retry also restores the other platforms' saved accounts.
-                    if (&pending != &entry && pending.action == "restore" && pending.reply.error == "runtime-download") {
+                    if (&pending != &entry && pending.action == "restore" && IsRuntimeError(pending.reply.error)) {
                         pending.pending = true; pending.reply = {}; pending.reply.status = "loading";
                         ++pending.generation;
                     }
@@ -408,11 +412,11 @@ struct MusicProviderAccountSession::Impl {
                 entry.expires = expires;
             }
             return true;
-        } catch (...) {
+        } catch (const std::exception& error) {
             std::lock_guard lock(mutex);
             if (cancelled()) return false;
-            preparationFailed = true;
-            entry.reply = ErrorReply("runtime-download");
+            preparationError = IsRuntimeError(error.what()) ? error.what() : "runtime-download";
+            entry.reply = ErrorReply(preparationError);
             entry.polling = false;
             ChangedLocked();
             return false;
@@ -636,7 +640,8 @@ struct MusicProviderAccountSession::Impl {
     std::atomic<bool> stopped{false};
     std::uint64_t revision = 0;
     bool notification = false, closed = false, finished = true;
-    bool preparationFailed = false, runtimePrepared = false;
+    std::string preparationError;
+    bool runtimePrepared = false;
 };
 
 MusicProviderAccountSession::MusicProviderAccountSession(MusicProviderAccountOptions options)

@@ -14,6 +14,10 @@ bool Intersects(WidgetRect a,WidgetRect b){
     return a.width>0&&a.height>0&&b.width>0&&b.height>0&&
         a.x<b.x+b.width&&a.x+a.width>b.x&&a.y<b.y+b.height&&a.y+a.height>b.y;
 }
+bool IsAutomaticNewEntriesCollection(const organizer::Collection& collection){
+    return collection.id==organizer::NewEntriesDefaultCollectionId||
+        collection.title==organizer::NewEntriesFallbackTitle;
+}
 std::vector<std::size_t> Visible(const organizer::Collection& collection,const OrganizerViewState& view){
     if(view.filtered)return view.visible;
     if(!view.order.empty())return view.order;
@@ -257,8 +261,13 @@ void DrawOrganizer(WidgetCanvas& canvas,float width,float height,const organizer
             Outline(canvas,{width/2-16,center-43.5f,32,32},10,.5f,1.3f);
             canvas.Line(width/2-7,center-27.5f,width/2+7,center-27.5f,0xffffff,.5f,1.3f);
             canvas.Line(width/2,center-34.5f,width/2,center-20.5f,0xffffff,.5f,1.3f);
-            canvas.Text(L"把图标放进来",{24,center+8.5f,width-48,19},14,0xffffff,.83f,WidgetTextWeight::Medium,WidgetTextAlign::Center);
-            canvas.Text(L"拖入快捷方式、文件或文件夹",{24,center+36.5f,width-48,15},11,0xffffff,.5f,false,WidgetTextAlign::Center);
+            if(IsAutomaticNewEntriesCollection(collection)){
+                canvas.Text(L"自动收纳桌面新项目",{24,center+8.5f,width-48,19},14,0xffffff,.83f,WidgetTextWeight::Medium,WidgetTextAlign::Center);
+                canvas.Text(L"开启“自动收纳新图标”后，新出现的桌面项目会自动收集到这里",{24,center+36.5f,width-48,15},11,0xffffff,.5f,false,WidgetTextAlign::Center);
+            }else{
+                canvas.Text(L"把图标放进来",{24,center+8.5f,width-48,19},14,0xffffff,.83f,WidgetTextWeight::Medium,WidgetTextAlign::Center);
+                canvas.Text(L"拖入快捷方式、文件或文件夹",{24,center+36.5f,width-48,15},11,0xffffff,.5f,false,WidgetTextAlign::Center);
+            }
         }
     }
     if(!canvas.PushClip(layout.viewport))return;

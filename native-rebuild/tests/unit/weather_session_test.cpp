@@ -57,7 +57,11 @@ struct Backend:IWeatherBackend {
 }
 int main(){
     using ui::PageCommand;
-    Expect(ui::ParsePageCommand(L"v1|weather|city|shanghai")==PageCommand::WeatherCityShanghai,"city protocol");
+    Expect(ui::ParsePageCommand(L"v1|weather|city|zhengzhou")==PageCommand::WeatherCityZhengzhou,"city protocol");
+    const auto district=ui::ParsePageJson(L"\"v1|weather|city|geo-1809103\"");
+    Expect(district>=PageCommand::WeatherSearchCityFirst&&district<=PageCommand::WeatherSearchCityLast,"district protocol");
+    for (const auto* invalid : {L"geo-01809103", L"geo-1", L"geo-4294967296", L"geo-1809103|116.22"})
+        Expect(ui::ParsePageCommand(std::wstring(L"v1|weather|city|")+invalid)==PageCommand::Invalid,"invalid district rejected");
     Expect(ui::ParsePageCommand(L"v1|weather|city|other")==PageCommand::Invalid,"unknown city rejected");
     Expect(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM");
     HMODULE glass=LoadLibraryW(L"LumeGlass.dll");Expect(glass!=nullptr,"shared material library");
@@ -131,14 +135,14 @@ int main(){
         reply=session.HandlePage(PageCommand::WeatherCityShanghai);
         Expect(reply&&reply->find(L"\"error\":\"save\"")!=std::wstring::npos&&session.Snapshot().city=="auto"&&session.Running(),"city persistence failure restores previous runtime");
         Expect(files.data["weather.json"]==old,"failed city save preserves settings");
-        files.fail=false;session.HandlePage(PageCommand::WeatherCityShanghai);
-        Expect(!session.Reading().snapshot||session.Reading().snapshot->cityId=="shanghai","switch never displays old city");
-        for(int i=0;i<100&&(!session.Reading().snapshot||session.Reading().snapshot->cityId!="shanghai");++i)Pump(10);
-        Expect(session.Reading().snapshot&&session.Reading().snapshot->cityId=="shanghai","new city delivered");
+        files.fail=false;session.HandlePage(district);
+        Expect(!session.Reading().snapshot||session.Reading().snapshot->cityId=="geo-1809103","switch never displays old city");
+        for(int i=0;i<100&&(!session.Reading().snapshot||session.Reading().snapshot->cityId!="geo-1809103");++i)Pump(10);
+        Expect(session.Reading().snapshot&&session.Reading().snapshot->cityId=="geo-1809103","new district delivered");
         const int calls=requests;session.HandlePage(PageCommand::WeatherFrostedGlass);Pump(30);
         Expect(session.Snapshot().window.frosted&&requests==calls,"material change retains weather backend and avoids fetch");
         block=true;session.HandlePage(PageCommand::WeatherRefresh);Pump(25);
-        Expect(session.Snapshot().city=="auto"&&session.Snapshot().window.frosted,"explicit refresh releases a hidden legacy fixed-city choice while retaining appearance");
+        Expect(session.Snapshot().city=="geo-1809103"&&session.Snapshot().window.frosted,"refresh retains the district and appearance");
         const auto closePoint=MAKELPARAM(rect.right-MulDiv(16,static_cast<int>(dpi),96),MulDiv(14,static_cast<int>(dpi),96));
         const auto beforeClose=requests.load();const auto start=GetTickCount64();
         SendMessageW(hwnd,WM_MOUSEMOVE,0,closePoint);
@@ -163,7 +167,7 @@ int main(){
     }
     {
         shell::WeatherSession restored(GetModuleHandleW(nullptr),"weather.json",{},[]{},&files,factory,clock);
-        Expect(restored.Restore()&&restored.Running()&&restored.Snapshot().city=="auto"&&restored.Snapshot().window.frosted,"relocated city mode, appearance and enabled restored");
+        Expect(restored.Restore()&&restored.Running()&&restored.Snapshot().city=="geo-1809103"&&restored.Snapshot().window.frosted,"district, appearance and enabled restored");
         shell::PerformanceSession performance(GetModuleHandleW(nullptr),"performance.json",{},[]{},&files);
         shell::AlmanacSession almanac(GetModuleHandleW(nullptr),"almanac.json",{},[]{},&files);
         performance.HandlePage(PageCommand::PerformanceEnable);almanac.HandlePage(PageCommand::AlmanacEnable);

@@ -109,11 +109,20 @@ Json PublicData(const Json& raw, Provider provider, std::vector<music::Track>& t
         for (const auto& item : raw[key]) {
             if (!item.is_object() || !Text(item.value("id", Json{}), 128) ||
                 !PageId(item["id"].get<std::string>()) || !Text(item.value("title", Json{}), 1024) ||
-                !Text(item.value("artwork", Json("")), 2048, true) ||
-                !Text(item.value("description", Json("")), 2048, true)) throw std::runtime_error("invalid-response");
+                !Text(item.value("artwork", Json("")), 2048, true)) throw std::runtime_error("invalid-response");
+
+            // Older runtimes cap descriptions by characters. Keep the display
+            // text within the byte limit without discarding the whole page.
+            auto description = item.value("description", Json(""));
+            if (auto* value = description.get_ptr<std::string*>(); value && value->size() > 2048) {
+                std::size_t end = 2048;
+                while (end && (static_cast<unsigned char>((*value)[end]) & 0xc0) == 0x80) --end;
+                value->resize(end);
+            }
+            if (!Text(description, 2048, true)) throw std::runtime_error("invalid-response");
             auto collection = Json{{"id", item["id"]}, {"providerId", Name(provider)},
                 {"type", item.value("type", "") == "album" ? "album" : "playlist"}, {"title", item["title"]},
-                {"artwork", item.value("artwork", "")}, {"description", item.value("description", "")},
+                {"artwork", item.value("artwork", "")}, {"description", std::move(description)},
                 {"owned", item.value("owned", false)}};
             if (item.contains("isLiked")) {
                 if (!item["isLiked"].is_boolean() || provider != Provider::QQ ||

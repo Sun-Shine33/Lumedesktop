@@ -4,6 +4,7 @@
 #include <array>
 #include <fstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace lume::platform::windows {
@@ -13,8 +14,8 @@ constexpr Entry Files[] = {
     {L"Assets/SplashScreen.jpeg", "2E18F60892B528DE45B01A79DD07C45CBF5760539663F5FEA74115DEDB137CC4", "2E18F60892B528DE45B01A79DD07C45CBF5760539663F5FEA74115DEDB137CC4"},
     {L"Assets/SplashScreen.scale-400.jpeg", "4C9634AC99EF09BA7A503E269C6FE388323D9C20627E04C5DB339BBF5CA3B738", "4C9634AC99EF09BA7A503E269C6FE388323D9C20627E04C5DB339BBF5CA3B738"},
     {L"ExplorerHooks.dll", "6D58F3C95DF0157AD357AE6954A657DE92CCB7CD0F0589817CC2964BC34CC589", "4204C6AF06BC48B7E4B5FB917C851E68441C9C92C5D64871D6D1CBB6733E574B"},
-    {L"ExplorerTAP.dll", "C7EA1523C3A695E33784D0D4D06B62E92E7B4B317FB8C83B1D4ADD8FAFBF9F6E", "B4A843BD285DE24138879235FB2B7AF9206603951D8FD7D898AEFCB23E9F3182"},
-    {L"LumeTaskbarCore.exe", "9205B384B72BF734802B39492C06277C862519D4A978C4B9542E54B463AEF23C", "6E679E79B9132C679CA9970FAABF48D2146BB92DA579D0B07662C007A82BE9DD"},
+    {L"ExplorerTAP.dll", "D3A3C5DB371FA1D3AFC2F6C90E33C00297F374B0446A0DBB5F40AEB9CE7C2AA1", "4AE1718C76BC1030D0977291CA45BA5D15F2D698981B6DDDD5AAD4002B28957F"},
+    {L"LumeTaskbarCore.exe", "31052166251094514661C6790F18E477ACE1AC995973999AAA8A4E60857C51D3", "4BBEECB10F9CCBB6D09994B3D882531C127D0A94A69974927ACF1BC725CBBBA1"},
     {L"ProgramLog.dll", "0A15895ED3F9456AF75DC8AD4EC70769429B1734C8C2ECBDACE322C2547C8629", "E2E255126A1D120DDF0160231717E02A1FA6749926617AB0A11863C935D70245"},
     {L"resources.pri", "18E547BCD38F54C8380BAF8A1781347262DDCAC480C6D27D1BFC7489C23257AC", "18E547BCD38F54C8380BAF8A1781347262DDCAC480C6D27D1BFC7489C23257AC"},
     {L"Xaml.dll", "E5BBB0767E5735466F9E13F4C6A441CC50DF891CEB8E39D23B676C676A9511E3", "9B4BC015E4E654E26F5FA8E1E929422B64EB0BF279331EB2F41C4DD88592B6C3"},
@@ -25,8 +26,19 @@ constexpr Entry Files[] = {
     {L"frameworks/VCLibs.appx", "9C17B521F9D690A1F504DA5108ED6EEC5669EB3A8FD1331EEF43E40D84E74283", "C73D0F55DDA331F9DCBEFC99FF5A420B62120773D2917387639382AA478533EE"},
     {L"frameworks/Microsoft.UI.Xaml.2.8.appx", "1421DBA0B7F1DA87E6AD52E17C25D38BCD2159BD7F91C85034CFA837238ABAAA", "052AB1507191902467340A3856BE4A77C3A6AD51A7A33CAE54CC1F5C813E500A"}
 };
-constexpr auto ManifestHash = "754CACDF1D8B353ABD6D54437416770B112D777806377F80CA76FD302C3855B8";
+#if defined(LUME_USE_SIGNED_TASKBAR_PAYLOAD)
+#include "signed_taskbar_hashes.h"
+#else
+constexpr auto ManifestHash = "A9CF73447BEF26A47B78A52425F7DDA6F532210A735461CBB2795D9842D580D2";
+#endif
 constexpr auto SettingsHash = "A315CA5250A566015ECCC0FE6D7E21C2B4EF571E70B878667C85F3E6D4054AAA";
+const char* ExpectedHash(const Entry& file, bool arm64) {
+#if defined(LUME_USE_SIGNED_TASKBAR_PAYLOAD)
+    for (const auto& signedFile : SignedFiles)
+        if (std::wstring_view{file.file} == signedFile.file) return arm64 ? signedFile.arm64 : signedFile.x64;
+#endif
+    return arm64 ? file.arm64 : file.x64;
+}
 bool NoReparse(const std::filesystem::path& path) {
     if (!path.is_absolute()) return false;
     auto current = path.root_path();
@@ -91,7 +103,7 @@ taskbar::Error VerifyTaskbarPayload(const std::filesystem::path& root, bool arm6
     if (!HashMatches(root / L"SHA256SUMS.txt", ManifestHash) ||
         !HashMatches(root / L"settings.json", SettingsHash)) return taskbar::Error::PayloadIntegrity;
     for (const auto& file : Files) {
-        const auto hash = arm64 ? file.arm64 : file.x64;
+        const auto hash = ExpectedHash(file, arm64);
         if (hash && !HashMatches(root / (arm64 ? L"arm64" : L"x64") / file.file, hash))
             return taskbar::Error::PayloadIntegrity;
     }
@@ -108,7 +120,7 @@ taskbar::Error StageTaskbarPayload(const TaskbarPaths& paths, bool arm64,
     const auto destination = paths.cacheRoot / L"2026.1" / architecture;
     for (const auto& file : Files) {
         if (cancel) return taskbar::Error::Cancelled;
-        const auto hash = arm64 ? file.arm64 : file.x64;
+        const auto hash = ExpectedHash(file, arm64);
         if (!hash) continue;
         if (!StageFile(paths.payloadRoot / architecture / file.file, destination / file.file,
                        hash)) return taskbar::Error::PayloadIntegrity;

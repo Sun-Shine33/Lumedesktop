@@ -70,14 +70,14 @@ struct PerformanceSession::Impl{
         ports.contentVisibilityChanged=[this](bool visible){monitor.SetActive(visible);};
         ports.glassScope=lume::platform::windows::glass_scope::Performance;
         ports.menu=[this](HWND owner,POINT point,const widget::Preferences& appearance){
-            return LumeWidgetMenu::ShowPerformance(owner,point,look.style,appearance.frosted,appearance.locked,create?L"新建性能":nullptr,appearance.transparent);
+            return LumeWidgetMenu::ShowPerformance(owner,point,look.style,appearance.frosted,appearance.locked,create?L"新建性能":nullptr,appearance.transparent,true,appearance.acrylic);
         };
         ports.command=[this](UINT command,const widget::Preferences&){MenuCommand(command);};
         return ports;
     }
     ~Impl(){Shutdown();}
     std::wstring State(bool applied=false,bool saved=false)const{
-        auto json=widget_session::StateJson({"performance",prefs.enabled,Running(),prefs.locked,prefs.transparent?"none":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
+        auto json=widget_session::StateJson({"performance",prefs.enabled,Running(),prefs.locked,prefs.transparent?"none":prefs.acrylic?"acrylic":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
         json.pop_back();
         return json+L",\"style\":\""+std::to_wstring(look.style)+L"\",\"color\":\""+widget_session::ColorText(look.color)+L"\"}";
     }
@@ -133,13 +133,20 @@ struct PerformanceSession::Impl{
             const bool saved=ApplyStyle(command==ui::PageCommand::PerformanceStyle1?1:command==ui::PageCommand::PerformanceStyle2?2:3);
             return State(true,saved);
         }
+        if(command>=ui::PageCommand::PerformanceScaleFirst&&command<=ui::PageCommand::PerformanceScaleLast){
+            const int percent=widget::MinScalePercent+static_cast<int>(command)-static_cast<int>(ui::PageCommand::PerformanceScaleFirst);
+            const int defaultWidth=PerformanceIsSquare(look.style)?190:Limits.defaultWidth;
+            const auto next=widget::Scaled(prefs,percent,defaultWidth,Limits);
+            const bool saved=Apply(next);return State(true,saved);
+        }
         auto next=prefs;
         switch(command){
             case ui::PageCommand::PerformanceEnable:next.enabled=true;break;
             case ui::PageCommand::PerformanceDisable:next.enabled=false;break;
-            case ui::PageCommand::PerformanceLiquidGlass:next.frosted=false;next.transparent=false;break;
-            case ui::PageCommand::PerformanceFrostedGlass:next.frosted=true;next.transparent=false;break;
-            case ui::PageCommand::PerformanceMaterialNone:next.frosted=false;next.transparent=true;break;
+            case ui::PageCommand::PerformanceLiquidGlass:next.acrylic=false;next.frosted=false;next.transparent=false;break;
+            case ui::PageCommand::PerformanceFrostedGlass:next.acrylic=false;next.frosted=true;next.transparent=false;break;
+            case ui::PageCommand::PerformanceAcrylic:next.acrylic=true;next.frosted=false;next.transparent=false;break;
+            case ui::PageCommand::PerformanceMaterialNone:next.acrylic=false;next.frosted=false;next.transparent=true;break;
             case ui::PageCommand::PerformanceReset:next=Fitted(widget::Defaults(Limits),look.style);next.enabled=prefs.enabled;break;
             default:return {};
         }
@@ -152,9 +159,9 @@ struct PerformanceSession::Impl{
         if(stopped||applying)return;
         if(action==WidgetAction::Create){if(const auto another=create)another();return;}
         const auto request=materialSelection;
-        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent)){
+        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent||action==WidgetAction::Acrylic)){
             request(action==WidgetAction::Transparent?ui::PageCommand::PerformanceMaterialNone:
-                action==WidgetAction::Liquid?ui::PageCommand::PerformanceLiquidGlass:ui::PageCommand::PerformanceFrostedGlass,window.Handle());return;
+                action==WidgetAction::Liquid?ui::PageCommand::PerformanceLiquidGlass:action==WidgetAction::Acrylic?ui::PageCommand::PerformanceAcrylic:ui::PageCommand::PerformanceFrostedGlass,window.Handle());return;
         }
         if(action==WidgetAction::Settings){if(openSettings)openSettings();return;}
         const auto next=widget_session::ActionPreferences(action,prefs,bounds,Limits,false);

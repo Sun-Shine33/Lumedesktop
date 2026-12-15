@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const version = '1.1.6';
-const numericVersion = '1,1,6,0';
+const version = '1.1.7';
+const numericVersion = '1,1,7,0';
 const read = relative => fs.readFileSync(new URL(`../../${relative}`, import.meta.url), 'utf8');
 
-test('build and update policy identify the 1.1.6 release', () => {
+test('build and update policy identify the 1.1.7 release', () => {
   assert.equal(read('CMakeLists.txt').match(/project\(LumeNativeRebuild VERSION ([\d.]+)/)?.[1], version);
   assert.equal(read('core/application_settings/application_settings.h').match(/CurrentVersion\[\] = "([\d.]+)"/)?.[1], version);
 });

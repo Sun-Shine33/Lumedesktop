@@ -7,6 +7,7 @@
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 using namespace lume::application_settings;
@@ -58,6 +59,72 @@ template<class Predicate> bool Pump(Predicate done) {
     return true;
 }
 nlohmann::json Json(const std::wstring& text) { return nlohmann::json::parse(text); }
+void VerifyDataDirectoryChoice() {
+    const auto owner = GetCurrentThreadId();
+    const std::string active = "C:\\Lume\\Data", target = "D:\\我的数据";
+    auto file = std::make_shared<File>();
+    ApplicationSettingsOptions options;
+    options.verification = true;
+    options.testPorts = {file, std::make_shared<Startup>(), std::make_shared<Transport>(), L"C:\\Lume\\LumeShell.exe"};
+    options.dataDirectory = active;
+    options.dataDirectoryError = "data-move";
+    std::string initial, next, saved;
+    int calls = 0, notices = 0;
+    options.testPorts.chooseDataDirectory = [&](const std::string& folder) {
+        Check(GetCurrentThreadId() == owner, "folder picker stays on the UI thread");
+        initial = folder;
+        return next;
+    };
+    options.setDataDirectory = [&](const std::string& chosen, std::string& confirmed) -> std::string {
+        Check(GetCurrentThreadId() != owner, "folder checks and persistence run off the UI thread");
+        ++calls;
+        if (chosen == "D:\\occupied") {
+            confirmed = chosen;
+            return "data-directory-conflict";
+        }
+        saved = confirmed = chosen == active ? std::string{} : target;
+        return {};
+    };
+    ApplicationSettingsSession session(GetModuleHandleW(nullptr), options,
+        [&](const std::wstring&) { ++notices; }, [](bool) { return true; });
+    const auto pick = [&] { return session.HandlePage({ApplicationSettingsAction::ChooseDataDirectory}); };
+    const auto original = session.State();
+    Check(Json(original).at("dataDirectoryError") == "data-move" && pick() == original &&
+          initial == active && !session.HasWork() && calls == 0, "picker cancellation preserves startup feedback");
+    next = target + "\\";
+    const auto saving = pick();
+    Check(saving && Json(*saving).at("busy") && Pump([&] { return !session.HasWork(); }), "folder choice completes");
+    const auto chosen = Json(session.State());
+    Check(chosen.at("revision") > Json(*saving).at("revision") && !chosen.at("busy").get<bool>() &&
+          chosen.at("dataDirectory") == active && chosen.at("pendingDataDirectory") == target &&
+          !chosen.contains("dataDirectoryError") && saved == target && notices == 1,
+          "publish confirmed folder separately from the active root and clear startup failure");
+    next.clear();
+    Check(Json(*pick()) == chosen && initial == target && calls == 1,
+          "reopen at the pending location; cancel retains the accepted choice");
+    next = "D:\\occupied";
+    Check(pick() && Pump([&] { return !session.HasWork(); }), "folder conflict completes without locking the page");
+    const auto failure = Json(session.State());
+    Check(failure.at("revision") > chosen.at("revision") && failure.at("pendingDataDirectory") == target &&
+          failure.at("dataDirectoryError") == "data-directory-conflict" && failure.at("error") == "",
+          "failed replacement does not discard an earlier accepted move or overwrite preference errors");
+    Check(session.HandlePage({ApplicationSettingsAction::Language, "zh-CN"}) &&
+          Pump([&] { return !session.HasWork(); }) && session.Preferences().language == "zh-CN" &&
+          Json(session.State()).at("pendingDataDirectory") == target &&
+          Json(session.State()).at("dataDirectoryError") == "data-directory-conflict",
+          "other settings remain editable and preserve the directory status");
+    next = active;
+    Check(pick() && Pump([&] { return !session.HasWork(); }) && saved.empty() &&
+          !Json(session.State()).contains("pendingDataDirectory") && !Json(session.State()).contains("dataDirectoryError"),
+          "reselecting the active root cancels the planned move");
+    const auto beforeExit = notices;
+    next = target;
+    Check(pick().has_value(), "folder selection accepted immediately before exit");
+    session.Shutdown();
+    session.FlushPreferences();
+    session.JoinShutdown();
+    Check(saved == target && notices == beforeExit, "exit commits the accepted folder without a late UI notification");
+}
 void VerifyDefaultAutostartBoundary() {
     for (const bool verification : {false, true}) {
         auto file = std::make_shared<File>();
@@ -203,7 +270,12 @@ void VerifyPreferenceSaveOnExit() {
     }
 }
 }
-int main() {
+int main(int argc, char** argv) {
+    VerifyDataDirectoryChoice();
+    if (argc == 2 && std::string_view(argv[1]) == "--data-directory-only") {
+        std::cout << "application settings data directory session passed\n";
+        return 0;
+    }
     VerifyPreferenceSaveOnExit();
     VerifyDefaultAutostartBoundary();
     VerifyRuntimeErrorAtPageBoundary();

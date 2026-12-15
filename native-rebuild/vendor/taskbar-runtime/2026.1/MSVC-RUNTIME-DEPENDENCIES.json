@@ -4,7 +4,7 @@
     "x64": {
       "explorerhooks.dll": {
         "machine": "0x8664",
-        "sha256": "392964D71B809EBF45B49A33D6372586846CDA004F9F561BEC74ED3CA4078BF2",
+        "sha256": "6D58F3C95DF0157AD357AE6954A657DE92CCB7CD0F0589817CC2964BC34CC589",
         "imports": [
           {
             "file": "kernel32.dll",
@@ -28,7 +28,7 @@
       },
       "explorertap.dll": {
         "machine": "0x8664",
-        "sha256": "A042741AEB3D631C743A7A819AC15ACDB4C3B1614ADCDAFE8EE945A81198B164",
+        "sha256": "D3A3C5DB371FA1D3AFC2F6C90E33C00297F374B0446A0DBB5F40AEB9CE7C2AA1",
         "imports": [
           {
             "file": "ole32.dll",
@@ -52,13 +52,13 @@
             "file": "user32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 5
+            "symbols": 6
           },
           {
             "file": "kernel32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 103
+            "symbols": 111
           },
           {
             "file": "api-ms-win-core-winrt-error-l1-1-1.dll",
@@ -82,7 +82,7 @@
       },
       "lumetaskbarcore.exe": {
         "machine": "0x8664",
-        "sha256": "096AFD5603F4CB8DF088768AB31C6552A73452E6C51935A60C9A873421D56841",
+        "sha256": "31052166251094514661C6790F18E477ACE1AC995973999AAA8A4E60857C51D3",
         "imports": [
           {
             "file": "advapi32.dll",
@@ -151,6 +151,24 @@
             "symbols": 2
           },
           {
+            "file": "api-ms-win-core-file-l1-1-0.dll",
+            "delayed": false,
+            "kind": "windows",
+            "symbols": 4
+          },
+          {
+            "file": "api-ms-win-core-processenvironment-l1-1-0.dll",
+            "delayed": false,
+            "kind": "windows",
+            "symbols": 3
+          },
+          {
+            "file": "api-ms-win-core-sysinfo-l1-1-0.dll",
+            "delayed": false,
+            "kind": "windows",
+            "symbols": 2
+          },
+          {
             "file": "api-ms-win-core-psapi-l1-1-0.dll",
             "delayed": false,
             "kind": "windows",
@@ -199,18 +217,6 @@
             "symbols": 4
           },
           {
-            "file": "api-ms-win-core-file-l1-1-0.dll",
-            "delayed": false,
-            "kind": "windows",
-            "symbols": 1
-          },
-          {
-            "file": "api-ms-win-core-sysinfo-l1-1-0.dll",
-            "delayed": false,
-            "kind": "windows",
-            "symbols": 1
-          },
-          {
             "file": "api-ms-win-core-version-l1-1-0.dll",
             "delayed": false,
             "kind": "windows",
@@ -241,6 +247,12 @@
             "symbols": 1
           },
           {
+            "file": "api-ms-win-core-heap-l2-1-0.dll",
+            "delayed": false,
+            "kind": "windows",
+            "symbols": 1
+          },
+          {
             "file": "api-ms-win-shcore-scaling-l1-1-1.dll",
             "delayed": false,
             "kind": "windows",
@@ -250,7 +262,7 @@
             "file": "shell32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 5
+            "symbols": 6
           },
           {
             "file": "shlwapi.dll",
@@ -262,13 +274,13 @@
             "file": "user32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 71
+            "symbols": 75
           },
           {
             "file": "kernel32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 36
+            "symbols": 34
           },
           {
             "file": "ntdll.dll",
@@ -328,7 +340,7 @@
             "file": "api-ms-win-crt-stdio-l1-1-0.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 6
+            "symbols": 7
           },
           {
             "file": "api-ms-win-crt-math-l1-1-0.dll",
@@ -388,7 +400,7 @@
       },
       "programlog.dll": {
         "machine": "0x8664",
-        "sha256": "B352DC8EEA5042A1A0FA46FDE9185BF3EDC1DA5A45B458F3126EE8749529EF16",
+        "sha256": "0A15895ED3F9456AF75DC8AD4EC70769429B1734C8C2ECBDACE322C2547C8629",
         "imports": [
           {
             "file": "oleaut32.dll",
@@ -472,7 +484,7 @@
       },
       "xaml.dll": {
         "machine": "0x8664",
-        "sha256": "3AAECBF8347ADC2D217F38448DD73E46B076F0A1414BFA114331F96681144EAC",
+        "sha256": "E5BBB0767E5735466F9E13F4C6A441CC50DF891CEB8E39D23B676C676A9511E3",
         "imports": [
           {
             "file": "user32.dll",
@@ -484,7 +496,7 @@
             "file": "msvcp140.dll",
             "delayed": false,
             "kind": "app-local",
-            "symbols": 38
+            "symbols": 33
           },
           {
             "file": "kernel32.dll",
@@ -792,7 +804,7 @@
     "arm64": {
       "explorerhooks.dll": {
         "machine": "0xAA64",
-        "sha256": "2B97943C32FD9729E2D5021DBD4A1E9AE0156E4180F33893DB85F23DA1EA5CD1",
+        "sha256": "4204C6AF06BC48B7E4B5FB917C851E68441C9C92C5D64871D6D1CBB6733E574B",
         "imports": [
           {
             "file": "kernel32.dll",
@@ -816,7 +828,7 @@
       },
       "explorertap.dll": {
         "machine": "0xAA64",
-        "sha256": "B8F16BCC0039A0567B6F401232FBD091681555EC0F9FC831E55A91D05F98E167",
+        "sha256": "4AE1718C76BC1030D0977291CA45BA5D15F2D698981B6DDDD5AAD4002B28957F",
         "imports": [
           {
             "file": "ole32.dll",
@@ -840,13 +852,13 @@
             "file": "user32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 5
+            "symbols": 6
           },
           {
             "file": "kernel32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 96
+            "symbols": 104
           },
           {
             "file": "api-ms-win-core-winrt-error-l1-1-1.dll",
@@ -870,7 +882,7 @@
       },
       "lumetaskbarcore.exe": {
         "machine": "0xAA64",
-        "sha256": "14C5C17BC20897155C821CA43D563DD2410880C4CF2DD0C1C0A392030586900E",
+        "sha256": "4BBEECB10F9CCBB6D09994B3D882531C127D0A94A69974927ACF1BC725CBBBA1",
         "imports": [
           {
             "file": "advapi32.dll",
@@ -939,6 +951,24 @@
             "symbols": 2
           },
           {
+            "file": "api-ms-win-core-file-l1-1-0.dll",
+            "delayed": false,
+            "kind": "windows",
+            "symbols": 4
+          },
+          {
+            "file": "api-ms-win-core-processenvironment-l1-1-0.dll",
+            "delayed": false,
+            "kind": "windows",
+            "symbols": 3
+          },
+          {
+            "file": "api-ms-win-core-sysinfo-l1-1-0.dll",
+            "delayed": false,
+            "kind": "windows",
+            "symbols": 2
+          },
+          {
             "file": "api-ms-win-core-psapi-l1-1-0.dll",
             "delayed": false,
             "kind": "windows",
@@ -987,18 +1017,6 @@
             "symbols": 4
           },
           {
-            "file": "api-ms-win-core-file-l1-1-0.dll",
-            "delayed": false,
-            "kind": "windows",
-            "symbols": 1
-          },
-          {
-            "file": "api-ms-win-core-sysinfo-l1-1-0.dll",
-            "delayed": false,
-            "kind": "windows",
-            "symbols": 1
-          },
-          {
             "file": "api-ms-win-core-version-l1-1-0.dll",
             "delayed": false,
             "kind": "windows",
@@ -1029,6 +1047,12 @@
             "symbols": 1
           },
           {
+            "file": "api-ms-win-core-heap-l2-1-0.dll",
+            "delayed": false,
+            "kind": "windows",
+            "symbols": 1
+          },
+          {
             "file": "api-ms-win-shcore-scaling-l1-1-1.dll",
             "delayed": false,
             "kind": "windows",
@@ -1038,7 +1062,7 @@
             "file": "shell32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 5
+            "symbols": 6
           },
           {
             "file": "shlwapi.dll",
@@ -1050,13 +1074,13 @@
             "file": "user32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 71
+            "symbols": 75
           },
           {
             "file": "kernel32.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 31
+            "symbols": 29
           },
           {
             "file": "ntdll.dll",
@@ -1104,13 +1128,13 @@
             "file": "api-ms-win-crt-string-l1-1-0.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 1
+            "symbols": 2
           },
           {
             "file": "api-ms-win-crt-stdio-l1-1-0.dll",
             "delayed": false,
             "kind": "windows",
-            "symbols": 6
+            "symbols": 7
           },
           {
             "file": "api-ms-win-crt-math-l1-1-0.dll",
@@ -1170,7 +1194,7 @@
       },
       "programlog.dll": {
         "machine": "0xAA64",
-        "sha256": "4586AD8EB3D3EB31AB87CA2AAD73DD48B96E73FDA48AF75728F4FF51858A0EAE",
+        "sha256": "E2E255126A1D120DDF0160231717E02A1FA6749926617AB0A11863C935D70245",
         "imports": [
           {
             "file": "oleaut32.dll",
@@ -1248,7 +1272,7 @@
       },
       "xaml.dll": {
         "machine": "0xAA64",
-        "sha256": "0C7B777B3996003585DAA197714B604AE0C034BA795158BE7A6057FEFC90070E",
+        "sha256": "9B4BC015E4E654E26F5FA8E1E929422B64EB0BF279331EB2F41C4DD88592B6C3",
         "imports": [
           {
             "file": "user32.dll",
@@ -1260,7 +1284,7 @@
             "file": "msvcp140.dll",
             "delayed": false,
             "kind": "app-local",
-            "symbols": 38
+            "symbols": 33
           },
           {
             "file": "kernel32.dll",

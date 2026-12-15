@@ -1,6 +1,7 @@
 #include "apps/shell/music_session.h"
 #include "core/music/music_host_protocol.h"
 #include "core/ui/music_page_protocol.h"
+#include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/music_local_files.h"
 #include "platform/windows/music_host_client.h"
 #include "vendor/nlohmann/json.hpp"
@@ -1519,6 +1520,50 @@ void TestRemoteResolutionAndCancellation() {
     Check(cancellations == 2 && !session.HasWork(), "shutdown cancels and joins the playback resolver");
 }
 
+void TestQishuiResolveFailures() {
+    namespace fs = std::filesystem;
+    namespace diag = lume::platform::windows::diag;
+    const auto previous = diag::Directory();
+    const auto root = fs::temp_directory_path() / ("lume-music-diag-" +
+        std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount64()));
+    diag::Initialize(root);
+    auto host = std::make_shared<HostFixture>();
+    MusicSessionOptions options;
+    options.createHost = [host] { return std::make_unique<FakeHost>(host); };
+    options.resolveAudioSource = [](const music::Track& track, std::string_view, const auto&) -> music::ResolvedAudioSource {
+        const auto reason = track.id.substr(track.id.find(':') + 1);
+        if (reason == "unknown") throw std::runtime_error("https://fixture.invalid/audio?secret=sentinel");
+        throw std::runtime_error(reason);
+    };
+    MusicSession session(std::move(options));
+    const auto play = [&](std::string_view reason, std::string_view expected) {
+        auto track = QueueTrack("qishui:" + std::string(reason));
+        track.source = "online:" + track.id;
+        Check(session.PlayTracks({track}, track.id), "a Qishui catalog track can be selected");
+        Check(Eventually([&] {
+            return SessionState(session)["error"].get<std::string>() == expected && !session.HostRunning();
+        }), "Qishui resolver reports the expected reason before starting playback");
+    };
+    play("not-playable", "music-source-not-playable");
+    play("protected-audio", "music-source-protected-audio");
+    play("preview-only", "music-source-preview-only");
+    play("unknown", "music-source-unavailable");
+    session.Shutdown();
+    Check(host->starts == 0, "rejected sources never start the playback host");
+    if (!previous.empty()) diag::Initialize(previous);
+    std::ifstream input(root / "lume.log", std::ios::binary);
+    const std::string log((std::istreambuf_iterator<char>(input)), {});
+    input.close();
+    for (const auto* code : {"not-playable", "protected-audio", "preview-only", "service"})
+        Check(log.find(std::string("music: provider=qishui stage=resolve result=error code=") + code) != log.npos,
+              "music resolve failure is recorded with its code");
+    Check(log.find("sentinel") == log.npos && log.find("https://") == log.npos,
+          "log excludes exception text and signed source URLs");
+    std::error_code cleanup;
+    fs::remove(root / "lume.log", cleanup);
+    fs::remove(root, cleanup);
+}
+
 void TestKugouHttpPlayback() {
     auto fixture = std::make_shared<HostFixture>();
     MusicSessionOptions options;
@@ -2258,6 +2303,12 @@ void TestLoadCancellationPort() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string_view(argv[1]) == "qishui") {
+        TestQishuiResolveFailures();
+        if (!passed) return 1;
+        std::cout << "music Qishui playback failure reporting and log redaction passed\n";
+        return 0;
+    }
     if (argc > 1 && std::string_view(argv[1]) == "kugou") {
         TestKugouHttpPlayback();
         if (!passed) return 1;
@@ -2307,6 +2358,7 @@ int main(int argc, char** argv) {
     TestOnlineLyricsKeepProviderTimingAndCancel();
     TestLibraryRestoreAndLyricsAuthorization();
     TestLoadCancellationPort();
+    TestQishuiResolveFailures();
     if (!passed) return 1;
     std::cout << "music session lifecycle behavior passed\n";
     return 0;

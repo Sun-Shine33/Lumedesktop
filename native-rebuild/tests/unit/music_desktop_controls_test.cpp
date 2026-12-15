@@ -336,7 +336,7 @@ int main(int argc, char** argv) {
         const auto button = [&](bool playing) {
             WidgetCanvas canvas; WidgetBitmap bitmap;
             Expect(canvas.Begin(48, 48, 96), "button canvas");
-            DrawTransportIcon(canvas, {0, 0, 48, 48}, 30, 1, playing, true);
+            DrawTransportIcon(canvas, {0, 0, 48, 48}, 1, playing, true);
             Expect(canvas.Finish(bitmap), "button render");
             return bitmap;
         };

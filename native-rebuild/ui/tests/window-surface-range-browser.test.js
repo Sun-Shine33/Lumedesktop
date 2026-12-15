@@ -11,7 +11,7 @@ function nativeFixture({theme}) {
   const listeners=new Set();
   const emit=data=>listeners.forEach(listener=>listener({data}));
   const settings={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:theme,
-    interfaceScale:68,balancedMode:true,autostart:false,busy:false,error:'',
+    interfaceScale:68,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,busy:false,error:'',
     update:{status:'idle',version:'',progress:0}};
   const dock={version:1,type:'dock-state',enabled:true,running:true,material:'liquid-glass',
     reflection:true,reflectionRatio:100,reflectionTransparency:42,systemTray:false,

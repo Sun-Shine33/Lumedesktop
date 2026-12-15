@@ -31,9 +31,11 @@ bool ActivateWindow(std::uint64_t handle, bool animateActivation = false);
 bool FocusWindow(std::uint64_t handle);
 // True when `path` is the Recycle Bin, or a shortcut to it.
 bool IsRecycleBin(const std::string& path);
-// Moves files and folders to the Recycle Bin with the shell's own progress
-// and confirmation behaviour. Returns false when nothing was recycled.
-bool Recycle(HWND owner, const std::vector<std::string>& paths);
+// Accepts existing, real local targets. Managed Shell shortcuts and drive roots
+// are never passed to the Recycle Bin.
+bool CanRecycle(const std::string& path);
+// Returns each source path that the Shell moved to the Recycle Bin.
+std::vector<std::string> Recycle(HWND owner, const std::vector<std::string>& paths);
 // Registers the desktop folders for shell change notifications to `window`.
 ULONG WatchDesktop(HWND window, UINT message);
 void StopWatching(ULONG registration);

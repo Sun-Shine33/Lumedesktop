@@ -45,6 +45,7 @@ bool MusicDesktopControls::Configure(const widget::Preferences& prefs) {
     return true;
 }
 void MusicDesktopControls::SetMaterialSelectionHandler(MaterialHandler handler) { fake.material = std::move(handler); }
+void MusicDesktopControls::SetGlassScope(std::uint32_t) {}
 bool MusicDesktopControls::Show() {
     ++fake.shows;
     if (fake.failShow > 0) { --fake.failShow; return false; }
@@ -443,7 +444,7 @@ void MaterialSelection() {
     session.SetMaterialSelectionHandler([&](auto request) { ++requests; selected = std::move(request); });
     const auto before = files.values.at(Path);
     const bool previousMaterial = files.Saved().frosted;
-    fake.material(!previousMaterial, fake.window);
+    fake.material(previousMaterial ? WidgetAction::Liquid : WidgetAction::Frosted, fake.window);
     Expect(requests == 1 && selected.target == lume::shell::NativeMaterialTarget::MusicDesktop &&
         selected.source == fake.window && selected.id.empty() && files.values.at(Path) == before &&
         fake.prefs.frosted == previousMaterial, "native material intent does not apply or persist before host replay");
@@ -467,6 +468,13 @@ void MaterialSelection() {
     Expect(!session.HandleMaterialSelection(wrong), "other typed target rejected");
     wrong = selected; wrong.id = "n-other";
     Expect(!session.HandleMaterialSelection(wrong), "singleton rejects foreign note identity");
+    const auto setAcrylic = LR"({"version":1,"scope":"music-desktop","action":"setMaterial","value":"acrylic"})";
+    const auto deferred = session.HandleMessage(setAcrylic);
+    Expect(deferred && deferred->empty() && selected.acrylic && requests == 2 && !files.Saved().acrylic,
+        "desktop settings and native menu send Acrylic through the same typed selection");
+    result = session.HandleMaterialSelection(selected);
+    Expect(result && Json::parse(*result)["material"] == "acrylic" && files.Saved().acrylic && !files.Saved().frosted,
+        "Acrylic is committed to native music preferences");
     session.HandleMessage(Disable);
     Expect(!session.HandleMaterialSelection(selected), "hidden or closed source cannot receive delayed replay");
     session.SetMaterialSelectionHandler({});

@@ -354,7 +354,7 @@ std::size_t WidgetCanvas::CachedImageVariants() const{
     std::size_t count=0;for(const auto& entry:state_->images)count+=entry.second.variants.size();return count;
 }
 std::size_t WidgetCanvas::CachedBitmaps() const{return state_->preparedImages.size();}
-bool WidgetCanvas::ImageBitmap(std::shared_ptr<const WidgetBitmap> pixels,WidgetRect bounds,float opacity){
+bool WidgetCanvas::ImageBitmap(std::shared_ptr<const WidgetBitmap> pixels,WidgetRect bounds,float opacity,float radius){
     auto& s=*state_;
     if(!s.drawing||!pixels||!pixels->width||!pixels->height||pixels->width>256||pixels->height>256||
        pixels->pixels.size()!=static_cast<std::size_t>(pixels->width)*pixels->height||
@@ -383,6 +383,16 @@ bool WidgetCanvas::ImageBitmap(std::shared_ptr<const WidgetBitmap> pixels,Widget
     bounds.x+=(bounds.width-width)/2;bounds.y+=(bounds.height-height)/2;
     bounds.width=width;bounds.height=height;
     const auto alpha=std::clamp(opacity,0.f,1.f);const auto destination=Rect(bounds);
+    if(radius>0){
+        Com<ID2D1BitmapBrush> imageBrush;
+        const auto brushProperties=D2D1::BrushProperties(alpha,
+            D2D1::Matrix3x2F::Scale(scale,scale)*D2D1::Matrix3x2F::Translation(bounds.x,bounds.y));
+        if(SUCCEEDED(s.target->CreateBitmapBrush(found->bitmap->value,D2D1::BitmapBrushProperties(),brushProperties,imageBrush.Put()))){
+            radius=std::min(radius,std::min(width,height)/2);
+            s.target->FillRoundedRectangle(D2D1::RoundedRect(destination,radius,radius),imageBrush.value);
+            return true;
+        }
+    }
     // Icons are cached a little larger than drawn; high-quality cubic keeps
     // them sharp when scaled down. Older render targets fall back to linear.
     Com<ID2D1DeviceContext> context;

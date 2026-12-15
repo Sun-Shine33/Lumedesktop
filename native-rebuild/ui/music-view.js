@@ -1,4 +1,5 @@
-import {initialMusicState, normalizeMusicState, musicCommand, musicPage, updateMusicPlayback} from "./music.js";
+import {initialMusicState, normalizeMusicState, musicCommand, musicPage, musicDesktopMaterials, updateMusicPlayback} from "./music.js";
+import {syncSettingsSelect} from './settings-frame.js';
 import {DEFAULT_MUSIC_VISUALIZER, mountMusicVisualizer, resolveMusicVisualizer} from "./music-visualizer.js";
 import {musicCollectionKey} from './music-collections.js';
 import {DEFAULT_MUSIC_PREFERENCES,SONNET_COLOR_KEYS,sameMusicPreferences} from './music-preference-values.js';
@@ -99,7 +100,7 @@ export function mountMusicView(root, {snapshot = initialMusicState(), viewState,
   library = {}, createVisualizer = mountMusicVisualizer, preferences, onPreferencePreview, onPreferenceCommit,
   background=DEFAULT_MUSIC_BACKGROUND,onBackgroundAction,createBackground=mountMusicBackground,
   createEffects=mountMusicEffects,providerAccount,queryFonts,createMaterial=loadMaterial,
-  ensureFont,onFontUpload,getFontLabel,queryBackgrounds,onBackgroundSelect,online,localLibrary,desktopControls,onDesktopBack,
+  ensureFont,onFontUpload,getFontLabel,queryBackgrounds,onBackgroundSelect,online,localLibrary,desktopControls,onDesktopBack,onDesktopRender,
   onExitFullscreen,onImmersiveChange,defaultBackground} = {}) {
   let state = normalizeMusicState(snapshot), view;
   let disposed = false, surface = null;
@@ -466,6 +467,7 @@ export function mountMusicView(root, {snapshot = initialMusicState(), viewState,
     playback({syncClock});
     updateImmersive();
     accountView?.refresh();
+    if(view.screen==='desktop')onDesktopRender?.();
   }
 
   function renderHomeChrome() {
@@ -1174,6 +1176,8 @@ export function mountMusicView(root, {snapshot = initialMusicState(), viewState,
         button.disabled=replacement.disabled;
         button.setAttribute('aria-checked',replacement.getAttribute('aria-checked'));
       }
+      syncSettingsSelect(surface,'music-desktop-material',desktopControls?.state?.material||'liquid-glass',
+        musicDesktopMaterials(),!!desktopControls?.state?.pending);
       const status=surface.querySelector('.status'),nextStatus=next.querySelector('.status');
       if(status&&nextStatus) {
         status.textContent=nextStatus.textContent;status.hidden=nextStatus.hidden;

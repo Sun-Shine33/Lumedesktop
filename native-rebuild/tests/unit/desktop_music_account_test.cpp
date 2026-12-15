@@ -13,6 +13,7 @@ struct Probe {
     lume::shell::DesktopApplication* app = nullptr;
     ULONGLONG started = 0;
     bool failed = false, opened = false, signedIn = false, loggedOut = false, fontsListed = false;
+    bool largeHomePosted = false;
     bool holdMusic = false, replacementStarted = false, closed = false;
     bool blockPageCommands = false, minimized = false, minimizedState = false;
     std::atomic<bool> reopened{false}, pollEntered{false}, pollCancelled{false}, workerTimeout{false};
@@ -29,6 +30,12 @@ struct Probe {
         Check(text.find(L"fixture-native-secret") == std::wstring::npos,
               "native credentials never enter any public WebView message");
         const auto json = Json::parse(text);
+        if (json.value("type", "") == "music-online-state" && json.at("request") == 9007199254740990ULL &&
+            json.at("status") == "ready") {
+            Check(json.dump().size() > 51795 && json.at("data").at("playlists").size() == 68,
+                  "native Shell posts the complete home message beyond the reported size");
+            largeHomePosted = true;
+        }
         if (json.value("type", "") == "music-fonts-state" && json.at("request") == 77) {
             Check(json.size() == 5 && json.at("version") == 1 && json.at("error") == "",
                   "font bridge returns only the public v1 state fields without error");
@@ -89,7 +96,8 @@ struct Probe {
                 Check(status == "loading" || status == "authorizing" || status == "signed-in",
                       "queued close must not cancel the replacement login");
             if (request == 42 && status == "signed-out") {
-                Check(signedIn && cleared == 1, "logout completes after the login persistence");
+                Check(signedIn && largeHomePosted && cleared == 1,
+                      "logout completes after WebView acknowledges the large home reply");
                 Check(qq.at("avatarUrl") == "" && qq.at("memberships").empty(), "logout clears public profile");
                 loggedOut = true;
             }
@@ -148,6 +156,7 @@ int main() {
     if (!std::filesystem::create_directory(root)) return 1;
     lume::shell::DesktopApplicationOptions options;
     options.verification = true;
+    options.verificationBuiltInMusic = true;
     options.startHidden = true;
     options.clockPreferencesPath = (root / "clock.json").u8string();
     options.calendarPreferencesPath = (root / "calendar.json").u8string();
@@ -157,9 +166,22 @@ int main() {
     options.musicPreferencesPath = (root / "music.json").u8string();
     Probe probe;
     options.musicAccounts.pollInterval = std::chrono::milliseconds(10);
-    options.musicAccounts.load = [](Provider) { return Json::object(); };
+    options.musicAccounts.load = [&](Provider provider) {
+        if (provider == Provider::QQ && probe.saved.load() > probe.cleared.load())
+            return Json{{"token", "fixture-native-secret"}};
+        return Json::object();
+    };
     options.musicAccounts.save = [&](Provider, const Json&) { ++probe.saved; };
     options.musicAccounts.clear = [&](Provider) { ++probe.cleared; };
+    options.musicOnline.execute = [](Provider, std::string_view action, const Json&, const Json&, const Cancelled&) {
+        if (action == "likes") return Json{{"likedIds", Json::array()}};
+        auto lists = Json::array();
+        for (int i = 0; i < 68; ++i) {
+            lists.push_back({{"id", "qq:fixture-" + std::to_string(i)}, {"title", "Fixture playlist"},
+                {"description", std::string(895, 'x')}, {"owned", true}});
+        }
+        return Json{{"playlists", std::move(lists)}};
+    };
     options.musicAccounts.execute = [&](Provider, Operation operation, Json& secrets, const Cancelled& cancelled) {
         secrets["token"] = "fixture-native-secret";
         Reply result;
@@ -205,6 +227,14 @@ int main() {
                     if(data.error===''&&Array.isArray(data.families)&&data.families.length)account('begin',39);
                     return;
                 }
+                if(data.type==='music-online-state'&&data.action==='home'&&data.request===9007199254740990&&
+                    data.status==='ready'&&stage===2){
+                    import('./music-online.js').then(({validMusicOnlineMessage})=>{
+                        if(validMusicOnlineMessage(data)&&data.data.playlists.length===68&&
+                            data.data.playlists[67].id==='qq:fixture-67')account('logout',42);
+                    });
+                    return;
+                }
                 if(data.type!=='music-provider-account-state')return;
                 const qq=data.accounts.find(account=>account.provider==='qq');
                 if(stage===0&&qq.request===39&&qq.status==='authorizing'){
@@ -214,7 +244,7 @@ int main() {
                     account('begin',41);
                 }else if(stage===1&&qq.request===41&&qq.status==='signed-in'){
                     stage=2;
-                    account('logout',42);
+                    webview.postMessage({version:1,scope:'music-online',action:'home',provider:'qq',request:9007199254740990});
                 }else if(stage===2&&qq.request===42&&qq.status==='signed-out'){
                     stage=3;
                     account('begin',43);
@@ -240,6 +270,7 @@ int main() {
     probe.Check(probe.replacementStarted && probe.closed && probe.reopened && probe.signedIn,
                 "quick close/open/begin ordering completes");
     probe.Check(probe.fontsListed, "real WebView font list request/reply completes before login");
+    probe.Check(probe.largeHomePosted, "large home response reaches the real WebView with all playlists");
     probe.Check(probe.loggedOut && probe.saved == 1 && probe.cleared == 1,
                 "isolated WebView async QR confirmation/logout roundtrip");
     probe.Check(probe.minimized && probe.minimizedState && probe.pollCancelled && !probe.workerTimeout &&

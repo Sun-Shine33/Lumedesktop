@@ -12,7 +12,7 @@ globalThis.matchMedia = () => ({ matches: true });
 const finishStartup = installStartupBrowserApis(dom.window);
 const listeners = new Set(), commands = [];
 const settings = { version: 1, type: "app-settings-state", revision: 1, language: "zh-CN",
-  balancedMode: true, autostart: false, busy: false, error: "",
+  performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'}, autostart: false, busy: false, error: "",
   update: { status: "idle", version: "", progress: 0 } };
 const account = { version: 1, type: "account-state", revision: 1, status: "signed-in",
   busy: false, error: "", profile: { id: "fixture", displayName: "Test user", avatarUrl: "", vip: false, vipExpiresAt: "" } };
@@ -53,7 +53,9 @@ try {
   click("[data-titlebar-settings]");
   await Promise.resolve();
   const root = find(".application-settings");
-  assert.equal(find('[data-setting="balancedMode"]').checked, true);
+  click('[data-settings-section="performance"]');
+  assert.equal(find('[data-performance-setting="fullscreenBehavior"]').value, 'pause');
+  click('[data-settings-section="general"]');
   click('[data-settings-section="user"]');
   const input = find("[data-account-name-input]");
   input.value = "\u672a\u4fdd\u5b58\u8349\u7a3f";

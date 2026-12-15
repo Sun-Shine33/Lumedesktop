@@ -29,7 +29,7 @@ function fixture(){
     addEventListener(name,listener){if(name==='message')listeners.add(listener);},
     removeEventListener(name,listener){if(name==='message')listeners.delete(listener);},
     postMessage(command){commands.push(command);if(command==='v1|ready')queueMicrotask(()=>{
-      emit({version:1,type:'app-settings-state',revision:1,language:'zh-CN',balancedMode:true,autostart:false,
+      emit({version:1,type:'app-settings-state',revision:1,language:'zh-CN',performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,
         busy:false,error:'',update:{status:'idle',version:'',progress:0}});emit(current);
     });},
   }};

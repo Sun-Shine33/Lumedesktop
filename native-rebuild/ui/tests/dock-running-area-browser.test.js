@@ -44,7 +44,7 @@ test('Dock running-area switch uses the real page, acknowledgement and saved sta
             removeEventListener:(_,listener)=>listeners.delete(listener),postMessage(command){
               runningAreaFixture.commands.push(command);
               if(command==='v1|ready')queueMicrotask(()=>{
-                emit({version:1,type:'app-settings-state',revision:1,language,balancedMode:true,autostart:false,
+                emit({version:1,type:'app-settings-state',revision:1,language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,
                   busy:false,error:'',update:{status:'idle',version:'',progress:0}});
                 const first={...state,result:'snapshot',saved:false,error:''};
                 // Exercise a pre-option host on first opening, then persisted
@@ -76,44 +76,23 @@ test('Dock running-area switch uses the real page, acknowledgement and saved sta
         const checkSummon=async()=>{
           const recorder=page.locator('[data-dock-summon-shortcut]'),clear=page.locator('[data-action="dock-summon-clear"]');
           const summon=page.locator('[data-action="dock-summon-enabled"]');
-          const choice=page.locator('[data-dock-summon-mode-row]');
-          const edgeMode=choice.locator('[data-dock-summon-mode="edge"]');
-          const shortcutMode=choice.locator('[data-dock-summon-mode="shortcut"]');
           const hint=page.locator('[data-dock-summon-edge-hint]');
+          assert.equal(await page.locator('[data-dock-summon-mode-row]').count(),0);
+          assert.equal(await hint.count(),0);
           assert.ok(await recorder.isHidden());
-          assert.ok(await choice.isHidden());
-          assert.ok(await hint.isHidden());
           assert.equal(await page.locator('details.settings-group > summary').count(),0);
           await summon.click();await page.evaluate(()=>runningAreaFixture.reply());
-          assert.equal(await shortcutMode.getAttribute('aria-pressed'),'true');
           assert.ok(await recorder.isVisible());assert.match(await recorder.innerText(),/Insert/i);
-          await edgeMode.click();
-          assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonMode|edge');
-          await page.evaluate(()=>runningAreaFixture.reply());
-          assert.equal(await edgeMode.getAttribute('aria-pressed'),'true');
-          assert.ok(await recorder.isHidden());assert.ok(await hint.isVisible());
-          assert.equal(await hint.innerText(),language==='en'
-            ?'Move the pointer to the screen edge where the Dock is placed to show it.'
-            :'鼠标滑动到 Dock 所在的屏幕边缘即可唤出。');
-          assert.equal(await choice.locator('button').evaluateAll(buttons=>buttons.every(button=>
-            getComputedStyle(button).flexShrink==='0'&&button.scrollWidth<=button.clientWidth)),true,
-          'both segmented labels fit between the buttons');
-          await choice.locator('..').screenshot({path:path.join(harness.output,`dock-running-${language}-${width}-summon-edge.png`)});
           await summon.click();await page.evaluate(()=>runningAreaFixture.reply());
-          assert.ok(await choice.isHidden());assert.ok(await hint.isHidden());
+          assert.ok(await recorder.isHidden());
           await summon.click();await page.evaluate(()=>runningAreaFixture.reply());
-          assert.equal(await edgeMode.getAttribute('aria-pressed'),'true');
-          await shortcutMode.click();
-          assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonMode|shortcut');
-          await page.evaluate(()=>runningAreaFixture.reply());
-          assert.ok(await hint.isHidden());
           assert.ok(await recorder.isVisible());assert.match(await recorder.innerText(),/Insert/i);
           await recorder.click();await recorder.press('Control+Alt+K');
           assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonShortcut|843');
           await page.evaluate(()=>runningAreaFixture.reply());assert.match(await recorder.innerText(),/K/);
           await clear.click();assert.equal(await page.evaluate(()=>runningAreaFixture.pending),'v1|dock|summonShortcut|0');
           await page.evaluate(()=>runningAreaFixture.reply());assert.ok(await clear.isHidden());
-          report.cases.push('summon off by default, saved edge selection and hint, retained shortcut recorded and cleared');
+          report.cases.push('summon off by default, edge option hidden, shortcut recorded and cleared');
         };
         await page.goto(harness.origin);await openSettings();
         if(process.env.LUME_DOCK_SUMMON_ONLY==='1'){
@@ -153,13 +132,13 @@ test('Dock running-area switch uses the real page, acknowledgement and saved sta
           'the compact option row has no explanatory subtitle');
         const optionBox=await toggle.evaluate(button=>{const frame=getComputedStyle(button.closest('.settings-group__body'));
           return {radius:frame.borderRadius,background:frame.backgroundColor,checked:getComputedStyle(button).backgroundColor};});
-        assert.equal(optionBox.radius,'14px');
+        assert.equal(optionBox.radius,'18px');
         assert.equal(optionBox.background,'rgb(25, 27, 32)');
         assert.equal(optionBox.checked,'rgb(91, 123, 234)');
         const groups=await page.locator('[data-settings-scope="dock"] .settings-group__body').evaluateAll(boxes=>boxes.map(box=>
           [...box.querySelectorAll('[data-action],[data-dock-material],[data-dock-summon-shortcut]')].map(control=>
             control.dataset.action||control.dataset.dockMaterial||'shortcut')));
-        assert.deepEqual(groups,[['liquid-glass','frosted-glass','none'],['dock-animation','dock-animateRestore','dock-animateLaunch','dock-animateClose'],['dock-launchpad-enabled'],['dock-show-start-menu','dock-show-running','dock-system-tray'],
+        assert.deepEqual(groups,[['liquid-glass','frosted-glass','acrylic','none'],['dock-animation','dock-animateRestore','dock-animateLaunch','dock-animateClose'],['dock-launchpad-enabled'],['dock-show-start-menu','dock-show-running','dock-system-tray','dock-show-notification-area'],
           ['dock-summon-enabled','shortcut','dock-summon-clear']]);
         const motion=page.locator('[data-action="dock-animation"]');
         const options=page.locator('[data-dock-animation-options]');

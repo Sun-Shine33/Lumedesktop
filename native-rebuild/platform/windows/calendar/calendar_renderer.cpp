@@ -929,6 +929,7 @@ bool CalendarRenderer::RenderPicker(const calendar::Preferences& prefs,const Cal
     // Reaching past its calendar (a strip) there is no glass under the lower
     // part, so the picker brings a panel of its own.
     c.Rounded({.5f,.5f,width-1,height-1},8,prefs.MaterialChoice()==calendar::Material::Solid?Color(prefs.PanelColor()):
+        prefs.MaterialChoice()==calendar::Material::Acrylic?D2D1::ColorF(0,0,0,1.f/255):
         v.opaque?D2D1::ColorF(.11f,.11f,.12f,.94f):v.materialReady?D2D1::ColorF(0,0,0,1.f/255):D2D1::ColorF(.706f,.773f,.788f,.14f));
     c.Rounded({.5f,.5f,width-1,height-1},8,D2D1::ColorF(1,1,1,.24f),1);
     const auto text=Color(prefs.TextColor()); const float available=width-2*p;

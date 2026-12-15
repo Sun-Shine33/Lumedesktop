@@ -31,11 +31,15 @@ struct IslandCountdownSettings {
 };
 struct DynamicIslandSessionOptions {
     std::string preferencesPath;
+    bool remoteMessagesEnabled = false;
     // UI-thread ports. The host validates media identity and queues playback work.
     std::function<void(const std::wstring&)> notify;
     std::function<void(dynamic_island::Action, const dynamic_island::Media&)> control;
     std::function<std::optional<dynamic_island::Media>()> externalMedia;
     std::function<void(dynamic_island::Action)> externalControl;
+    std::function<std::optional<dynamic_island::Media>(const dynamic_island::Media&, bool)> externalRequestPlaying;
+    // Legacy injection hook retained for isolated callers that do not provide
+    // the shared, track-bound request path.
     std::function<void(bool playing)> externalSetPlaying;
     std::function<void()> openSettings;
     std::function<void()> openUpdateSettings;
@@ -87,6 +91,7 @@ public:
     void SetToolsVisible(bool);
     std::wstring State() const;
     void Update(dynamic_island::Media);
+    void UpdateExternal(dynamic_island::Media);
     void SetEnglish(bool);
     void RefreshTodos();
     // Re-reads the weather component for compact widgets.

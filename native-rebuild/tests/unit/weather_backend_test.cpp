@@ -21,6 +21,7 @@ struct Harness {
     std::deque<HttpResponse> replies;
     int requests = 0, writes = 0;
     bool writeFailure = false;
+    LocationEnvironment environment;
     Cancellation cancel;
     WeatherCachePort Cache() {
         return {[&](auto kind, std::size_t max) -> std::optional<std::string> {
@@ -39,7 +40,7 @@ struct Harness {
             ++requests;
             Expect(!replies.empty(), "no unexpected backend request");
             auto reply = std::move(replies.front()); replies.pop_front(); return reply;
-        }, [&] { return now; }, Local, false, LocationEnvironment{}});
+        }, [&] { return now; }, Local, false, environment});
     }
     void Responses() {
         replies = {{200, Json{{"city", u8"蘇州市"}, {"latitude", Shanghai.latitude},
@@ -100,6 +101,43 @@ void AutoLocationRetry() {
     h.Responses();
     Expect(backend->Fetch("auto", h.cancel).result.snapshot.has_value(),
         "location and weather recover as soon as the next lookup works");
+}
+void ApproximateDisplayCache() {
+    Harness h;
+    h.environment={{"CN"}, [](Millis time) { return Local(time, "Asia/Shanghai"); }, {}};
+    h.replies={{200, Json{{"city",u8"郑州"},{"latitude",34.7599},{"longitude",113.6459},
+                     {"country_code","CN"},{"timezone","Asia/Shanghai"}}.dump(),{},{},{}},
+               {200, Json{{"city",u8"上海"},{"loc","31.2222,121.4581"},
+                     {"country","CN"},{"timezone","Asia/Shanghai"}}.dump(),{},{},{}},
+               {200, MetBody().dump(),{},{},{}}};
+    auto backend=h.Backend();
+    const auto weather=backend->Fetch("auto",h.cancel);
+    Expect(weather.result.snapshot&&weather.result.snapshot->approximateLocation&&
+        weather.result.snapshot->cityName==u8"郑州"&&!h.saved.count(WeatherCacheKind::Location),
+        "IP conflict yields usable weather without a trusted location cache");
+    backend=h.Backend();
+    const auto restored=backend->Load("auto");
+    Expect(restored&&restored->approximateLocation&&restored->cityName==u8"郑州",
+        "display cache retains the IP estimate label across restart");
+}
+void ManualDisplayCacheUsesCurrentChineseName() {
+    Harness h;
+    const std::string city = "geo-12746904";
+    const auto location = NamedLocation(city);
+    Expect(location.has_value(), "manual location ID resolves from the generated catalog");
+    auto snapshot = ParseMet(MetBody().dump(), *location, city, h.now, h.now, Local);
+    Expect(snapshot.has_value(), "manual weather fixture parses for the selected location");
+    auto encoded = EncodeCache(*snapshot);
+    Expect(encoded.has_value(), "manual display cache encodes");
+    auto oldCache = Json::parse(*encoded);
+    oldCache["cityName"] = "Zhangjiagang";
+    oldCache["location"]["name"] = "Zhangjiagang";
+    h.saved[WeatherCacheKind::Display] = oldCache.dump();
+
+    auto backend = h.Backend();
+    const auto restored = backend->Load(city);
+    Expect(restored && restored->cityName == u8"张家港市" && restored->location.name == u8"张家港市",
+        "restored manual display cache uses the current Chinese location name");
 }
 void RealFiles() {
     const auto directory = std::filesystem::temp_directory_path() /
@@ -163,7 +201,8 @@ int main(int argc, char** argv) {
             << " days=" << parsed->forecast.size() << " sourceUpdatedAt=" << parsed->sourceUpdatedAt << '\n';
         return 0;
     }
-    LivePathAndPersistence(); FailureAndCancel(); AutoLocationRetry(); RealFiles();
+    LivePathAndPersistence(); FailureAndCancel(); AutoLocationRetry(); ApproximateDisplayCache();
+    ManualDisplayCacheUsesCurrentChineseName(); RealFiles();
     Expect(WeatherNow() > 1700000000000LL, "native clock returns UTC milliseconds");
     std::cout << "native weather backend, bounded atomic persistence and real data pipeline passed\n";
 }

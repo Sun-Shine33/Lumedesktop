@@ -85,15 +85,20 @@ int main() {
         "https://account.lumedesktop.com/api/wallpapers/download/abcdefghijklmnopqrstuvwxyz",true),"ticket never bearer");
     Expect(MapHttpError(302,"",Target::WallpaperTicket)==Error::None&&
         MapHttpError(302,"",Target::WallpaperStats)!=Error::None,"redirect receipt allowed only for ticket metadata");
-    Expect(MapHttpError(401, "{}") == Error::AuthRequired, "401 mapping");
-    Expect(MapHttpError(403,"{}",Target::Device)==Error::Service&&
-        MapHttpError(403,"{}",Target::WallpaperGrant)==Error::Service,
-        "business permission failures do not revoke account credentials");
+    for (const auto status : {400u, 401u, 403u}) {
+        Expect(MapHttpError(status, "{}", Target::Token) == Error::Service,
+            "a token endpoint HTTP status alone is not proof of a revoked refresh grant");
+        Expect(MapHttpError(status, R"({"error":"invalid_grant","error_description":"secret"})") == Error::AuthRequired,
+            "explicit OAuth grant rejection retains reauthentication semantics");
+        for (const auto target : {Target::Userinfo, Target::ProfileRead, Target::ProfileWrite,
+             Target::Device, Target::AvatarTicket, Target::WallpaperGrant, Target::WallpaperLike, Target::WallpaperStats})
+            Expect(MapHttpError(status, R"({"error":"invalid_grant"})", target) == Error::Service,
+                "protected API responses cannot revoke an issuer's refresh grant");
+    }
     for (const auto target : {Target::Discovery, Target::Jwks})
         for (const auto status : {401u, 403u, 503u})
             Expect(MapHttpError(status, "{}", target) == Error::Service,
                 "public discovery/JWKS failure is not evidence of an expired account");
-    Expect(MapHttpError(400, R"({"error":"invalid_grant","error_description":"secret"})") == Error::AuthRequired, "refresh invalid_grant");
     Expect(ErrorCode(MapHttpError(500, "secret token")) == "service-unavailable", "no raw error propagation");
     std::cout << "account security passed\n";
 }

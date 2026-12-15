@@ -53,6 +53,7 @@ import {
   wallpaperPreloadTargets,
   wallpaperHomePreloadTargets,
   createWallpaperPreviewController,
+  wallpaperDownloadActive,
   wallpaperNotice,
   wallpaperEngagementError,
 } from "./wallpapers.js";
@@ -61,14 +62,13 @@ import { isWindowDragTarget } from "./window-interaction.js";
 import {mountWallpaperImages} from "./wallpaper-images.js";
 import {createWallpaperPreloader} from './wallpaper-preloader.js';
 import { mountWallpaperDrop } from "./wallpaper-drop.js";
-import { mountMusicDrop } from "./music-drop.js";
+import {createMusicDesktop,musicDesktopPage,syncMusicDesktopSettings} from './music-desktop.js';
 import { createWallpaperScrollMemory } from "./wallpaper-navigation.js";
 import { mountApplicationSettings } from "./application-settings.js";
 import { createNoticeController } from "./notice.js";
 import { createLumeModalController } from "./lume-modal.js";
 import { createDailyUpdateReminder } from "./daily-update-reminder.js";
 import { setLanguage, t } from "./localization.js";
-import { initialMusicState, normalizeMusicState, applyMusicLyrics, applyMusicScore } from "./music-runtime-state.js";
 import { DIAGNOSTICS_ENABLED, createDiagnosticsRecorder, buildDiagnosticReport, diagnosticReportText } from "./diagnostics.js";
 const bridge = createBridge();
 const diagnosticsRecorder = createDiagnosticsRecorder({enabled:DIAGNOSTICS_ENABLED});
@@ -83,7 +83,7 @@ const diagnostics = {
   },
   buildReport: options => buildDiagnosticReport({
     ...options,
-    version: "1.1.6",
+    version: "1.1.7",
     events: diagnosticsRecorder.list(),
     health: diagnosticsRecorder.health(),
     native: diagnosticsRecorder.native(),
@@ -92,16 +92,7 @@ const diagnostics = {
   text: diagnosticReportText,
 };
 let state = initialState(),
-  musicState = initialMusicState(),
-  musicLyricsRequestKey = "",
-  musicNativeVisible = null,
-  musicViewState = null,
   musicDesktopState = {enabled:false,pending:false},
-  musicDesktopPromise = null,
-  musicDesktopController = null,
-  musicRuntime = null,
-  musicRuntimePromise = null,
-  musicOpenGeneration = 0,
   unavailableTitle = "",
   tab = "settings",
   activeDropZone = "",
@@ -112,11 +103,6 @@ const content = document.querySelector("#content"),
   notice = document.querySelector("#notice");
 const interactionMotion=mountInteractionMotion(app);
 const notices = createNoticeController(notice);
-function exitMusicFullscreen() {
-  if(!state.fullscreen)return false;
-  bridge.send('window','maximize');
-  return true;
-}
 let wallpaperPreviewLease=null,wallpaperPreviewIntent=null,wallpaperPendingRemove=null;
 let wallpaperStatsId="";
 const wallpaperPreloader=createWallpaperPreloader({onSuccess:rememberWallpaperAssetSuccess,onFailure:rememberWallpaperAssetFailure});
@@ -135,15 +121,6 @@ const unmountWallpaperDrop=mountWallpaperDrop(document,{
     } else showNotice(t("无法接收拖入的文件，请使用添加壁纸或更新 WebView2 Runtime","Could not receive dropped files. Use Add wallpaper or update WebView2 Runtime."));
   },
 });
-const unmountMusicDrop=mountMusicDrop(document,{
-  isEnabled:()=>state.view==="music",
-  onError:text=>showNotice(text==="一次最多导入 32 个音乐文件"
-    ? t("一次最多导入 32 个音乐文件","You can import up to 32 music files at a time.") : text),
-  onFiles:files=>{
-    if (bridge.musicDropFiles(files)) notices.dismiss();
-    else showNotice(t("无法接收拖入的音乐文件，请使用导入本地音乐或更新 WebView2 Runtime","Could not receive music files. Use Import local music or update WebView2 Runtime."));
-  },
-});
 const wallpaperPreview=createWallpaperPreviewController({
   getVideo:()=>content.querySelector(".wallpaper-preview-video"),
   getImage:()=>content.querySelector(".wallpaper-detail-poster"),
@@ -154,14 +131,27 @@ const visibilityCleanup=createVisibilityCleanup(
   releaseHiddenPageResources,
   generation=>bridge.lifecycle("cleanup",generation),
 );
+const chosenMaterial=component=>component==='music'?musicDesktopState.material||'liquid-glass':state[component]?.material;
 const glass=mountGlassSettings(content,{send:(action,fields)=>bridge.glassSettings(action,fields),
-  isLiquid:component=>state[component]?.material==='liquid-glass',
-  isFrosted:component=>state[component]?.material==='frosted-glass'});
+  isLiquid:component=>chosenMaterial(component)==='liquid-glass',
+  isFrosted:component=>chosenMaterial(component)==='frosted-glass',
+  isAcrylic:component=>chosenMaterial(component)==='acrylic'});
 const componentCommands=createComponentSettingsCommands({getState:()=>state,request,
   send:(...command)=>bridge.send(...command),showNotice,resetGlass:component=>glass.reset(component)});
+const musicDesktopController=createMusicDesktop({
+  send:(action,fields)=>bridge.musicDesktop(action,fields),
+  onChange:value=>{
+    musicDesktopState=value;
+    syncMusicDesktopControls(content,value);
+    syncMusicDesktopSettings(content,value);
+    glass.sync();
+  },
+  onError:()=>showNotice(t('桌面音乐组件操作失败，请重试','Could not update the desktop music widget.')),
+});
 const unmountOrganizerTitleEditor=mountOrganizerTitleEditor(content,{getState:()=>state,
   save:(collectionId,title)=>request('organizer','rename',collectionId,title)});
-const unmountSelect=mountSettingsSelect(content,(id,value)=>componentCommands.select(id,value));
+const unmountSelect=mountSettingsSelect(content,(id,value)=>id==='music-desktop-material'
+  ? musicDesktopController.setMaterial(value) : componentCommands.select(id,value));
 const unmountChoice=mountSettingsChoice(content);
 const radialShortcut=mountRadialShortcut(content,{
   getState:()=>state,onShortcut:code=>request('radial','shortcut',code),
@@ -214,10 +204,7 @@ const titlebar = mountTitlebar(
   document.querySelector("#titlebar"),
   bridge,
   notify,
-  { onSettings: showApplicationSettings, onMusic: () => {
-    if(state.view!=="music"&&musicViewState?.screen==="desktop")musicViewState={...musicViewState,screen:"home"};
-    dispatch(state.view==="music"?{type:"music-leave"}:{type:"navigate",view:"music"});
-  }, onLogout: () => applicationSettings.logout() },
+  { onSettings: showApplicationSettings, onLogout: () => applicationSettings.logout() },
 );
 const modal = createLumeModalController(document, {
   onLogin: () => showApplicationSettings("user"),
@@ -258,94 +245,15 @@ const applicationSettings = mountApplicationSettings(content, {
   },
 });
 function showApplicationSettings(section = "general") {
-  applicationSettingsSection = ["general", "user", "diagnostics", "support", "about"].includes(section) ? section : "general";
+  applicationSettingsSection = ["general", "performance", "user", "diagnostics", "support", "about"].includes(section) ? section : "general";
   if (state.view === "applicationSettings") applicationSettings.show(applicationSettingsSection);
   else dispatch({ type: "navigate", view: "applicationSettings" });
 }
-function syncMusicDesktopState(value) {
-  musicDesktopState = {...value,pending:false};
-  syncMusicDesktopControls(content,musicDesktopState);
-}
-function ensureMusicDesktopController() {
-  if (musicDesktopController) return Promise.resolve(musicDesktopController);
-  if (!musicDesktopPromise) {
-    musicDesktopPromise = import('./music-desktop.js').then(({createMusicDesktop}) => {
-      const controller=createMusicDesktop({
-        send:(action,fields)=>bridge.musicDesktop(action,fields),
-        onChange:value=>syncMusicDesktopState(value),
-        onError:error=>showNotice(error==='smtc'
-          ? '系统媒体控制暂不可用，应用内播放不受影响' : '桌面音乐组件操作失败，请重试'),
-      });
-      if (musicDesktopState.type === 'music-desktop-state') controller.receive(musicDesktopState);
-      musicDesktopController=controller;
-      return controller;
-    });
-  }
-  return musicDesktopPromise;
-}
-// Music immersive mode tucks the window bar away like fullscreen does, only on the music page.
-let musicImmersive=false;
-function syncTitlebarImmersive() {titlebar.setImmersive(state.view==="music"&&musicImmersive);}
-function loadMusicRuntime() {
-  if (musicRuntime) return Promise.resolve(musicRuntime);
-  if (!musicRuntimePromise) {
-    musicRuntimePromise = import('./music-entry.js').then(({createMusicRuntime}) => {
-      const runtime=createMusicRuntime({
-        bridge,content,showNotice,translate:t,
-        syncDesktopControls:syncMusicDesktopState,onExitFullscreen:exitMusicFullscreen,
-        onImmersiveChange:value=>{musicImmersive=value;syncTitlebarImmersive();},
-        initialDesktopState:musicDesktopState,initialViewState:musicViewState,
-      });
-      runtime.setCloseAndNavigate(()=>dispatch({type:'music-leave'}));
-      return runtime;
-    });
-  }
-  return musicRuntimePromise;
-}
 function openMusicDesktopSettings() {
-  musicViewState={...musicViewState,screen:'desktop'};
-  musicRuntime?.setViewState(musicViewState);
-  dispatch({type:'navigate',view:'music'});
-}
-function openMusicPage() {
-  if (musicRuntime) {
-    musicRuntime.render(musicState);
-    updateVisibility();
-    return Promise.resolve(true);
-  }
-  const generation=++musicOpenGeneration;
-  return loadMusicRuntime().then(runtime=>{
-    if(generation!==musicOpenGeneration || state.view!=='music') {
-      runtime.dispose();
-      return false;
-    }
-    musicRuntime=runtime;
-    runtime.render(musicState);
-    updateVisibility();
-    return true;
-  }).catch(error=>{
-    if(generation===musicOpenGeneration) showNotice(t('音乐模块加载失败，请重试','Could not load the music module. Please try again.'));
-    return false;
-  });
-}
-function closeMusicPage() {
-  ++musicOpenGeneration;
-  if (musicRuntime) {
-    musicViewState=musicRuntime.close(musicState) || musicViewState;
-    musicRuntime.dispose();
-    musicRuntime=null;
-  }
-  musicRuntimePromise=null;
-  musicState = {...musicState,lyrics:[]};
-  musicLyricsRequestKey = "";
-  musicNativeVisible = null;
-}
-function requestMusicLyrics() {
-  const track=musicState.current;
-  if(!musicRuntime || state.view!=="music" || !musicState.pageVisible || !state.visible || document.hidden || !track) return;
-  const key=`${musicState.session}:${track.id}:${track.source}`;
-  if(key===musicLyricsRequestKey) return;
-  if(bridge.music("loadLyrics",{session:musicState.session,id:track.id})) musicLyricsRequestKey=key;
+  tab='settings';
+  if(state.view==='musicDesktop')render();
+  else dispatch({type:'navigate',view:'musicDesktop'});
+  if(!musicDesktopState.pending)musicDesktopController.load();
 }
 function dispatch(event) {
   if (event.type==="wallpaper-filter" || event.type==="wallpaper-page") wallpaperScroll.reset();
@@ -373,36 +281,10 @@ function dispatch(event) {
     return;
   }
   if(event.type==='host' && event.message.type==='music-desktop-state') {
-    musicDesktopState=event.message;
-    musicDesktopController?.receive(event.message);
-    syncMusicDesktopControls(content,musicDesktopState);
-    musicRuntime?.receive(event.message);
-    return;
-  }
-  if(event.type==='host' && musicRuntime?.receive(event.message)) return;
-  if (event.type === "host" && event.message.type === "music-state") {
-    const previousKey=musicState.current ? `${musicState.session}:${musicState.current.id}:${musicState.current.source}` : "";
-    musicState = normalizeMusicState(event.message, musicState);
-    musicRuntime?.updateMusicState(musicState);
-    if(previousKey!==`${musicState.session}:${musicState.current?.id || ""}:${musicState.current?.source || ""}`) musicLyricsRequestKey="";
-    requestMusicLyrics();
+    musicDesktopController.receive(event.message);
     return;
   }
   if (event.type === "host" && event.message.type === "resource-snapshot") {
-    return;
-  }
-  if (event.type === "host" && event.message.type === "music-score") {
-    if(musicRuntime) {
-      musicState=applyMusicScore(musicState,event.message);
-      musicRuntime.updateMusicState(musicState);
-    }
-    return;
-  }
-  if (event.type === "host" && event.message.type === "music-lyrics") {
-    if(musicRuntime) {
-      musicState=applyMusicLyrics(musicState,event.message);
-      musicRuntime.updateMusicState(musicState);
-    }
     return;
   }
   if (event.type==="host" && event.message.type==="wallpaper-state" && wallpaperPendingRemove &&
@@ -427,9 +309,9 @@ function dispatch(event) {
   } else if ((event.type==="host" && event.message.type==="wallpaper-state") ||
     (["request","unavailable"].includes(event.type) && event.scope==="wallpaper") ||
     ["wallpaper-display","wallpaper-panel","wallpaper-apply-target"].includes(event.type)) {
+    const quotaDenied=wallpaper=>[wallpaper.download?.error,wallpaper.error].includes("WALLPAPER_DOWNLOAD_QUOTA");
     if (event.type==="host" && event.message.type==="wallpaper-state" &&
-        state.wallpaper.download?.error==="WALLPAPER_DOWNLOAD_QUOTA" &&
-        previousWallpaper.download?.error!=="WALLPAPER_DOWNLOAD_QUOTA") {
+        quotaDenied(state.wallpaper) && !quotaDenied(previousWallpaper)) {
       notices.dismiss();modal.showQuota(state.wallpaperAccount.status==="signed-in");
     }
     syncWallpaperStats();
@@ -468,7 +350,6 @@ function render() {
   dockSummonShortcut.cancel();
   syncWallpaperStats();
   wallpaperScroll.capture(content);
-  if (state.view !== "music") closeMusicPage();
   if (state.view !== "applicationSettings") applicationSettings.hide();
   stopWallpaperPreview();
   const previewItem=state.view==="wallpaperDetail" ? selectedWallpaper(state) : null;
@@ -509,8 +390,8 @@ function render() {
     case "dynamicIsland":
       content.innerHTML = componentSettings.render(state.view,{...state,...islandTools.getState()},tab);
       break;
-    case "music":
-      openMusicPage();
+    case "musicDesktop":
+      content.innerHTML = musicDesktopPage(musicDesktopState,tab);
       break;
     case "wallpaperLocal":
     case "wallpaperOfficial":
@@ -532,19 +413,17 @@ function render() {
     }
   }
   wallpaperScroll.restore(content,state);
-  componentSettings.syncScopes(['radial','dock','dynamicIsland'],state);
+  componentSettings.syncScopes(['radial','dock','dynamicIsland',...(state.view==='weather'?['weather']:[])],state);
   glass.sync();
   unmountChoice.refresh();
-  titlebar.setSurface(state.view==="music"?"music":"panel");
-  syncTitlebarImmersive();
   syncDropZone();
   updateVisibility();
   ensureWallpaperCatalog();
 }
 function syncDropZone() {
-  const next=state.view==="wallpaperLocal"?"local":state.view==="music"?"music":"none";
+  const next=state.view==="wallpaperLocal"?"local":"none";
   if (next === activeDropZone) return;
-  const action=next==="local"?"dropzone-local":next==="music"?"dropzone-music":"dropzone-none";
+  const action=next==="local"?"dropzone-local":"dropzone-none";
   if (bridge.send("window",action)) activeDropZone=next;
 }
 function updateClock() {
@@ -570,12 +449,6 @@ function updateVisibility() {
   unmountWallpaperImages.setVisible(visible);
   wallpaperPreloader.setVisible(visible);
   if(!visible)radialShortcut.cancel();
-  musicRuntime?.setVisible(visible,musicState);
-  if(musicRuntime && musicNativeVisible!==visible) {
-    musicNativeVisible=visible;
-    if(!visible)musicLyricsRequestKey="";
-    if(visible)requestMusicLyrics();
-  }
   const previewItem=selectedWallpaper(state);
   const canPreview=visible && state.view==="wallpaperDetail" && ["video","image"].includes(previewItem?.kind) &&
     !previewItem.missing && state.wallpaperStatus!=="unavailable";
@@ -690,7 +563,7 @@ function continueWallpaperPreview() {
   playWallpaperPreviewAttempt(lease,media,source,candidate);
 }
 function ensureWallpaperCatalog() {
-  if (!["home","wallpaperOfficial","wallpaperDetail","search","music"].includes(state.view) || state.wallpaperCatalogRequested ||
+  if (!["home","wallpaperOfficial","wallpaperDetail","search"].includes(state.view) || state.wallpaperCatalogRequested ||
     ["loading","saving","unavailable"].includes(state.wallpaperStatus) || state.wallpaper.catalogStatus==="loading") return;
   state=reduce(state,{type:"wallpaper-catalog-requested"});
   if (state.wallpaper.catalogStatus==="idle" || state.wallpaper.catalogStatus==="failed") requestWallpaper("refresh");
@@ -704,7 +577,8 @@ function syncWallpaperStats() {
   bridge.wallpaper(id ? "stats" : "endStats",id ? {id} : {});
 }
 function requestWallpaper(action,fields={}) {
-  if (state.wallpaperStatus==="saving" && !["cancel","stopAll"].includes(action)) return false;
+  if (state.wallpaperStatus==="saving" && !["cancel","cancelDownload","stopAll"].includes(action) &&
+    !(wallpaperDownloadActive(state) && ["download","apply","applyAll","stop"].includes(action))) return false;
   if (bridge.wallpaper(action,fields)) {
     dispatch({type:"request",scope:"wallpaper",key:action});
     return true;
@@ -747,7 +621,7 @@ function wallpaperAction(button) {
     wallpaperPendingRemove={id:button.dataset.wallpaperId,revision:state.wallpaper.revision,
       selection:{...state.wallpaperSelection}};
     if (!requestWallpaper("remove",{id:button.dataset.wallpaperId})) wallpaperPendingRemove=null;
-  } else if (action==="download") requestWallpaper(action,{id:button.dataset.wallpaperId});
+  } else if (action==="download" || action==="cancelDownload") requestWallpaper(action,{id:button.dataset.wallpaperId});
   else if (action==="like") {
     const item=selectedWallpaper(state);
     if (!canLikeWallpaper(state,item) || button.dataset.wallpaperId!==item.officialId)return;
@@ -780,7 +654,6 @@ content.addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button || button.disabled || button.getAttribute('aria-disabled')==='true') return;
   notices.dismiss();
-  if (button.closest("[data-music-root]")) return;
   if (button.dataset.wallpaperSelectTrigger) {
     const selectRoot=button.closest("[data-wallpaper-select]");
     const menu=selectRoot?.querySelector(".wallpaper-select-menu");
@@ -885,10 +758,8 @@ content.addEventListener("click", (event) => {
   } else if (button.dataset.dockPosition) {
     if(button.dataset.dockPosition!==state.dock.positionMode)request('dock','positionMode',button.dataset.dockPosition);
   } else if (componentCommands.action(button.dataset.action)) return;
-  else if (button.dataset.action === "music-toggle")
-    ensureMusicDesktopController().then(controller=>{
-      controller.setEnabled(!musicDesktopState.enabled);
-    });
+  else if (button.dataset.action === "music-toggle" || button.dataset.musicAction === "desktop-enabled")
+    musicDesktopController.setEnabled(!musicDesktopState.enabled);
   else if (button.dataset.action === "clear") {
     const input = button.closest("form").querySelector("input");
     input.value = "";
@@ -918,11 +789,6 @@ document.addEventListener("click",event=>{
   setWallpaperPanel(null,{restoreFocus:true});
 });
 document.addEventListener("keydown",event=>{
-  if(state.view==='music'&&event.key==='Escape'&&!event.defaultPrevented&&!event.repeat&&
-    !document.querySelector('dialog[open]')&&exitMusicFullscreen()){
-    event.preventDefault();
-    return;
-  }
   if (state.view!=="wallpaperDetail" || !state.wallpaperPanel) return;
   if (event.key==="Escape") {
     event.preventDefault();
@@ -1101,8 +967,7 @@ const unsubscribe = bridge.subscribe((message) => {
       return;
     }
     if(message.page==="music") {
-      if(message.section==="desktop"){openMusicDesktopSettings();return;}
-      dispatch({type:"navigate",view:"music"});
+      if(message.section==="desktop")openMusicDesktopSettings();
       return;
     }
     const isIsland=message.page==='dynamicIsland';
@@ -1112,7 +977,6 @@ const unsubscribe = bridge.subscribe((message) => {
     if(showIslandStyle)state={...state,islandStyleWidget:message.section};
     if (state.view !== message.page) {
       state = {...state, view:message.page, history:["icons","taskbar","minimize","radial","dock","dynamicIsland"].includes(message.page)?["home","desktopBeauty"]:["home","desktopBeauty","widgets"]};
-      state.musicReturn=null;
     }
     render();
     if(showIslandNotifications)sendIslandNotificationCommand({version:1,scope:'island-notifications',action:'snapshot'});
@@ -1139,9 +1003,7 @@ window.addEventListener("beforeunload", () => {
   wallpaperPreviewIntent=null;
   unmountWallpaperImages();
   unmountWallpaperDrop();
-  unmountMusicDrop();
-  closeMusicPage();
-  musicDesktopController?.dispose();
+  musicDesktopController.dispose();
   unmountSelect();
   unmountOrganizerTitleEditor();
   unmountChoice();

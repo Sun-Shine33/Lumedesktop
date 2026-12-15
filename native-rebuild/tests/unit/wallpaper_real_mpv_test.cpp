@@ -185,17 +185,19 @@ int main(int argc, char** argv) {
     {
         Controller controller(executable.wstring(), window);
         const auto id = displays.front().id;
-        Expect(controller.Start(id, first.u8string()), "real mpv static first frame", &controller);
+        Expect(controller.Start(id, first.u8string()), "native static image first frame", &controller);
         if (controller.IsRunning(id)) {
-            const auto children = PlayerProcesses(window);
-            Expect(children.size() == 1, "real player embedded in owned container only");
-            Expect(controller.EnsureAttached(id), "real attachment and IPC health", &controller);
-            Expect(controller.Command(id, MpvCommand::Pause), "real static pause", &controller);
-            Expect(controller.Command(id, MpvCommand::Resume), "real static resume", &controller);
-            Expect(controller.Start(id, second.u8string()), "real static loadfile switch", &controller);
-            Expect(PlayerProcesses(window) == children, "real static switch reuses player");
+            const auto nativeHost = GetWindow(window, GW_CHILD);
+            Expect(nativeHost && PlayerProcesses(window).empty() && controller.PlaybackDiagnostics(id) == "backend=static",
+                   "static BMP renders in the native host without launching mpv");
+            Expect(controller.EnsureAttached(id), "native static host remains attached", &controller);
+            Expect(controller.Command(id, MpvCommand::Pause), "native static pause", &controller);
+            Expect(controller.Command(id, MpvCommand::Resume), "native static resume", &controller);
+            Expect(controller.Start(id, second.u8string()), "switch the native static image", &controller);
+            Expect(GetWindow(window, GW_CHILD) == nativeHost && PlayerProcesses(window).empty(),
+                   "switching static images reuses the native host without a decoder");
             controller.Stop(id);
-            Expect(!controller.IsRunning(id), "real static player stopped");
+            Expect(!controller.IsRunning(id), "native static host stopped");
         }
         Expect(controller.Start(id, video.u8string()), "real generated video first frame", &controller);
         if (controller.IsRunning(id)) {
@@ -233,15 +235,17 @@ int main(int argc, char** argv) {
             const auto capture = probe.Request(Json::array({"screenshot-to-file", screenshot.u8string(), "video"}));
             Expect(capture.is_object() && capture.value("error", std::string{}) == "success" &&
                    std::filesystem::is_regular_file(screenshot), "own decoded video frame captured");
-            Expect(controller.Start(id, first.u8string()), "video to image reuses real decoder process", &controller);
-            Expect(PlayerProcesses(window) == children, "real video to image uses same player PID");
             HANDLE process = children.empty() ? nullptr : OpenProcess(SYNCHRONIZE, FALSE, children.front());
-            controller.Stop(id);
-            Expect(!controller.IsRunning(id) && controller.ActiveDisplays().empty(), "real Stop clears owned state");
+            Expect(process != nullptr, "track the decoder process before switching to an image");
+            Expect(controller.Start(id, first.u8string()), "video switches to the native static backend", &controller);
+            Expect(controller.PlaybackDiagnostics(id) == "backend=static" && PlayerProcesses(window).empty(),
+                   "switching to a BMP no longer needs an mpv process");
             if (process) {
-                Expect(WaitForSingleObject(process, 1500) == WAIT_OBJECT_0, "real Stop exits mpv process");
+                Expect(WaitForSingleObject(process, 1500) == WAIT_OBJECT_0, "switching to a BMP exits the decoder");
                 CloseHandle(process);
             }
+            controller.Stop(id);
+            Expect(!controller.IsRunning(id) && controller.ActiveDisplays().empty(), "real Stop clears owned state");
         }
     }
     Expect(GetWindow(window, GW_CHILD) == nullptr, "real tests leave no child container");

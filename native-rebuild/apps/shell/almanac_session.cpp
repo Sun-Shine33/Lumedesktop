@@ -31,7 +31,7 @@ struct AlmanacSession::Impl {
         },lume::platform::windows::glass_scope::Almanac),L"新建黄历")){}
     ~Impl(){Shutdown();}
     std::wstring State(bool applied=false,bool saved=false)const {
-        return widget_session::StateJson({"almanac",prefs.enabled,Running(),prefs.locked,prefs.transparent?"none":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
+        return widget_session::StateJson({"almanac",prefs.enabled,Running(),prefs.locked,prefs.transparent?"none":prefs.acrylic?"acrylic":prefs.frosted?"frosted-glass":"liquid-glass",window.MaterialState(),loaded.state,error,prefs.width,prefs.height,applied,saved});
     }
     bool Running()const{return window.Handle()!=nullptr&&timer;}
     // Re-evaluate local civil time at least hourly, including DST changes. No
@@ -83,13 +83,19 @@ struct AlmanacSession::Impl {
     std::optional<std::wstring> HandlePage(ui::PageCommand command){
         if(stopped||applying)return {};
         if(command==ui::PageCommand::Ready)return State();
+        if(command>=ui::PageCommand::AlmanacScaleFirst&&command<=ui::PageCommand::AlmanacScaleLast){
+            const int percent=widget::MinScalePercent+static_cast<int>(command)-static_cast<int>(ui::PageCommand::AlmanacScaleFirst);
+            const auto next=widget::Scaled(prefs,percent,Limits.defaultWidth,Limits);
+            const bool saved=Apply(next);return State(true,saved);
+        }
         auto next=prefs;
         switch(command){
             case ui::PageCommand::AlmanacEnable:next.enabled=true;break;
             case ui::PageCommand::AlmanacDisable:next.enabled=false;break;
-            case ui::PageCommand::AlmanacLiquidGlass:next.frosted=false;next.transparent=false;break;
-            case ui::PageCommand::AlmanacFrostedGlass:next.frosted=true;next.transparent=false;break;
-            case ui::PageCommand::AlmanacMaterialNone:next.frosted=false;next.transparent=true;break;
+            case ui::PageCommand::AlmanacLiquidGlass:next.acrylic=false;next.frosted=false;next.transparent=false;break;
+            case ui::PageCommand::AlmanacFrostedGlass:next.acrylic=false;next.frosted=true;next.transparent=false;break;
+            case ui::PageCommand::AlmanacAcrylic:next.acrylic=true;next.frosted=false;next.transparent=false;break;
+            case ui::PageCommand::AlmanacMaterialNone:next.acrylic=false;next.frosted=false;next.transparent=true;break;
             case ui::PageCommand::AlmanacReset:next=widget::Defaults(Limits);next.enabled=prefs.enabled;break;
             default:return {};
         }
@@ -99,9 +105,9 @@ struct AlmanacSession::Impl {
         if(stopped||applying)return;
         if(action==WidgetAction::Create){if(const auto another=create)another();return;}
         const auto request=materialSelection;
-        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent)){
+        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent||action==WidgetAction::Acrylic)){
             request(action==WidgetAction::Transparent?ui::PageCommand::AlmanacMaterialNone:
-                action==WidgetAction::Liquid?ui::PageCommand::AlmanacLiquidGlass:ui::PageCommand::AlmanacFrostedGlass,window.Handle());return;
+                action==WidgetAction::Liquid?ui::PageCommand::AlmanacLiquidGlass:action==WidgetAction::Acrylic?ui::PageCommand::AlmanacAcrylic:ui::PageCommand::AlmanacFrostedGlass,window.Handle());return;
         }
         if(action==WidgetAction::Settings){if(openSettings)openSettings();return;}
         const auto next=widget_session::ActionPreferences(action,prefs,bounds,Limits,false);

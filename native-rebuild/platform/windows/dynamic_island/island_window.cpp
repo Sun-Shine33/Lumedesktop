@@ -29,6 +29,7 @@
 #include "platform/windows/widget_ui/desktop_level.h"
 #include "platform/windows/dock/frame_clock.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
+#include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/material/widget_material_runtime.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -53,10 +54,8 @@ namespace lume::platform::windows {
 namespace {
 constexpr wchar_t ClassName[] = L"LumeWindowsDynamicIsland";
 constexpr UINT_PTR TickTimer = 1, AnimationTimer = 2, HoverTimer = 3, CollapseTimer = 4, BarsTimer = 5, IdleTimer = 6, NoticeTimer = 7,
-    CalendarTimer = 8, ClockFlipTimer = 9, EditHintTimer = 10, CopyFeedbackTimer = 11,
+    CalendarTimer = 8, ClockFlipTimer = 9, CopyFeedbackTimer = 11,
     ClipboardRetryTimer=12,ToolMotionTimer=13,StageFeedbackTimer=14,ToolReorderTimer=15;
-constexpr UINT EditHintDelayMs = 500;
-constexpr float EditHintAnimationSeconds = .28f;
 constexpr UINT ForegroundMessage = WM_APP + 0x6e2, OutsideMessage = WM_APP + 0x6e3, FrameMessage = WM_APP + 0x6e4,
                PerformanceMessage = WM_APP + 0x6e5, FileIconMessage = WM_APP + 0x6e6,ToolsChangedMessage=WM_APP+0x6e7;
 // Base sizes in DIP before the size option scales them.
@@ -264,10 +263,6 @@ struct IslandWindow::Impl {
     POINT pressPoint{};
     bool draggingFile=false;
     bool homeSelectedExplicitly=false;
-    std::optional<dynamic_island::ExpandedWidget> hoveredWidget;
-    POINT editHintAnchor{};
-    double editHintAnimationAt=0;
-    bool editHintVisible=false,editHintAnimating=false;
     Spring width, height, presence, tuck, shape; // shape: 0 capsule, 1 attached.
     Spring pageFade;  // 0 right after a page change, 1 settled.
     float workspaceReveal=0; // Content opacity must not reverse with the shell's bounce.
@@ -284,6 +279,7 @@ struct IslandWindow::Impl {
     std::vector<IslandTodo> todoRows;
     bool todoCacheValid = false;
     bool todoWritable = true;
+    float todoScroll = 0;
     dynamic_island::Weather weather;  // Projection of the weather component.
     CompactData compactData;
     IslandClockFlipState clockFlip;
@@ -417,7 +413,8 @@ struct IslandWindow::Impl {
         if(targetMonitor){info.rcMonitor=targetMonitor->bounds;info.rcWork=targetMonitor->work;info.dwFlags=targetMonitor->primary?MONITORINFOF_PRIMARY:0;return true;}
         return GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&info)!=FALSE;
     }
-    bool Glass() const { return display.material != IslandMaterial::None; }
+    bool Glass() const { return display.material == IslandMaterial::Liquid || display.material == IslandMaterial::Frosted; }
+    bool Acrylic() const { return display.material == IslandMaterial::Acrylic; }
     bool AboveApplications() const { return display.topmost || transientLayer; }
     bool Attached() const {return display.shape==IslandShape::Standard;}
     bool Wanted() const { return !suppressed; }  // The idle pill always shows.
@@ -428,6 +425,8 @@ struct IslandWindow::Impl {
     // One row: retain each module's proportions, fitting the complete row on
     // narrow displays rather than wrapping or squeezing individual contents.
     static constexpr float WorkspacePad=18,WorkspaceTop=30,WorkspaceBottom=14,WorkspaceGap=18,ModuleHeight=144;
+    static constexpr float TodoRowHeight=24,TodoListTop=28,TodoListBottom=ModuleHeight-20;
+    static constexpr int TodoVisibleHitSlots=6;
     float WidgetWidth(dynamic_island::ExpandedWidget value) const {
         using W=dynamic_island::ExpandedWidget;
         switch(value){case W::Music:return 232;case W::CalendarWeather:return display.calendarStyle==IslandCalendarStyle::ChineseAlmanac?IslandAlmanacWidth:300;
@@ -726,7 +725,7 @@ struct IslandWindow::Impl {
         if(!show)StopClockFlip();
         visible = show;
         Pulse();
-        if (!show) { DetachGlass(); window_layer::WantHidden(hwnd); ShowWindow(hwnd, SW_HIDE); return; }
+        if (!show) { DetachGlass(); ForgetAcrylicWindow(hwnd); window_layer::WantHidden(hwnd); ShowWindow(hwnd, SW_HIDE); return; }
         Place();
         if (AboveApplications())
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -739,7 +738,6 @@ struct IslandWindow::Impl {
         if (!hwnd || !canvas || !visible) return false;
         MONITORINFO info{sizeof(info)};
         if (!ReadMonitor(info)) return false;
-        if (!Draw()) return false;
         // Centre on the composed bitmap so every animation frame stays symmetric.
         const int center = info.rcWork.left + (info.rcWork.right - info.rcWork.left) / 2;
         // Tucked, the capsule slides up past the very top of the screen, leaving a
@@ -747,10 +745,12 @@ struct IslandWindow::Impl {
         const float mix=std::clamp(shape.x,0.f,1.f);
         const float floating=static_cast<float>(info.rcWork.top+Px(TopMargin));
         const float shown=floating+(static_cast<float>(info.rcMonitor.top)-floating)*mix;
-        const int liveWidth = std::max(1, Px(drawnWidth)), liveHeight = std::max(1, Px(drawnHeight));
+        const int liveWidth = std::max(1, Px(std::clamp(width.x, 1.f, CanvasWidth)));
+        const int liveHeight = std::max(1, Px(std::clamp(height.x, 1.f, CanvasHeight)));
         const float tucked = static_cast<float>(info.rcMonitor.top + Px(TuckedSliver) - liveHeight);
         POINT at{center - liveWidth / 2,
                  static_cast<LONG>(std::lround(shown + (tucked - shown) * std::clamp(tuck.x, 0.f, 1.2f)))};
+        if (!Draw(&at)) return false;
         const auto opacity = static_cast<BYTE>(std::lround(std::clamp(presence.x, 0.f, 1.f) * 255));
         if (!surface.Upload(bitmap, static_cast<unsigned>(liveWidth), static_cast<unsigned>(liveHeight)) ||
             !surface.Compose(hwnd, at, {liveWidth, liveHeight}, {}, opacity)) return false;
@@ -858,11 +858,12 @@ struct IslandWindow::Impl {
     }
     void FadeImage(const std::shared_ptr<const WidgetBitmap>& image, WidgetRect r, float radius, float alpha) {
         if (alpha <= .01f) return;
-        if (Glass() && alpha < .5f) return;  // Glass has no solid colour to fade into.
+        const bool transparentPane=Glass()||Acrylic();
+        if (transparentPane && alpha < .5f) return;  // The material has no solid colour to fade into.
         if (image) canvas->ImageBitmap(image, r, alpha);
-        else if (Glass()) canvas->Rounded(r, radius, 0xffffff, .16f);
+        else if (transparentPane) canvas->Rounded(r, radius, 0xffffff, .16f);
         else canvas->Rounded(r, radius, 0x2c2c30, 1);
-        if (!Glass() && alpha < .99f) canvas->Rounded(r, radius, 0x000000, 1 - alpha);  // Background is black.
+        if (!transparentPane && alpha < .99f) canvas->Rounded(r, radius, 0x000000, 1 - alpha);  // Background is black.
     }
     void Bars(float x, float bottom, float span, int count, float barWidth, float gap, float alpha) {
         const auto& media = view.media;
@@ -1005,7 +1006,7 @@ struct IslandWindow::Impl {
         // On glass a dark grey disc read as a black hole: lighten it like the
         // other hover highlights; on the black capsule it stays a soft grey.
         if (hoverHit == id) {
-            if (Glass()) canvas->Rounded({cx - 20, cy - 18, 40, 36}, 18, 0xffffff, .14f * alpha);
+            if (Glass()||Acrylic()) canvas->Rounded({cx - 20, cy - 18, 40, 36}, 18, 0xffffff, .14f * alpha);
             else canvas->Rounded({cx - 20, cy - 18, 40, 36}, 18, 0x2c2c2e, alpha);
         }
         if (id == 2) {
@@ -1636,19 +1637,23 @@ struct IslandWindow::Impl {
         c.PopClip();
         workspaceHits.push_back({card,CalendarAreaHit,{}});
     }
+    void EnsureTodoRows() {
+        if(todoCacheValid)return;
+        todoRows=todos.forDay?todos.forDay(today):std::vector<IslandTodo>{};
+        std::stable_partition(todoRows.begin(),todoRows.end(),[](const auto& task){return !task.completed;});
+        todoWritable=!todos.writable||todos.writable();
+        todoCacheValid=true;
+        const float limit=std::max(0.f,static_cast<float>(todoRows.size())*TodoRowHeight-(TodoListBottom-TodoListTop));
+        todoScroll=std::clamp(todoScroll,0.f,limit);
+    }
     // Today's to-dos, in the spirit of a Reminders widget: a header with a
-    // completion ring, up to four rows (circle completes, title edits) and a
-    // quiet "new" pill. Completed rows sink below open ones and are struck out.
+    // completion ring, a clipped, scrollable list and a quiet "new" pill.
+    // Completed rows sink below open ones and are struck out.
     void TodoCard(WidgetRect card,float alpha) {
         if(alpha<=.01f)return;
         auto& c=*canvas;
         const float x=card.x,y=card.y,w=card.width;
-        if (!todoCacheValid) {
-            todoRows = todos.forDay ? todos.forDay(today) : std::vector<IslandTodo>{};
-            std::stable_partition(todoRows.begin(),todoRows.end(),[](const auto& task){return !task.completed;});
-            todoWritable = !todos.writable || todos.writable();
-            todoCacheValid = true;
-        }
+        EnsureTodoRows();
         const auto& rows = todoRows;
         const auto done=static_cast<std::size_t>(std::count_if(rows.begin(),rows.end(),[](const auto& task){return task.completed;}));
         const bool writable=todoWritable;
@@ -1667,11 +1672,17 @@ struct IslandWindow::Impl {
             c.Line(x+w/2-1.5f,y+61.5f,x+w/2+5.5f,y+54.5f,0xffffff,.45f*alpha,1.8f);
             c.Text(view.english?L"Nothing due today":L"今天没有待办",{x,y+80,w,18},12,0xffffff,.82f*alpha,WidgetTextWeight::Medium,WidgetTextAlign::Center);
         }
-        const std::size_t shown=std::min<std::size_t>(4,rows.size());
-        for(std::size_t row=0;row<shown;++row){
+        const float footY=y+TodoListBottom;
+        const WidgetRect viewport{x-6,y+TodoListTop,w+12,TodoListBottom-TodoListTop};
+        c.PushClip(viewport);
+        const auto first=static_cast<std::size_t>(todoScroll/TodoRowHeight);
+        int slot=0;
+        for(std::size_t row=first;row<rows.size();++row){
             const auto& task=rows[row];
-            const float top=y+28+static_cast<float>(row)*24;
-            const int toggle=800+static_cast<int>(row),edit=810+static_cast<int>(row);
+            const float top=y+TodoListTop+static_cast<float>(row)*TodoRowHeight-todoScroll;
+            if(top>=viewport.y+viewport.height)break;
+            if(top+22<=viewport.y)continue;
+            const int toggle=800+slot,edit=810+slot;
             const bool hot=hoverHit==toggle||hoverHit==edit;
             if(hot)c.Rounded({x-6,top-1,w+12,23},8,0xffffff,.07f*alpha);
             const std::uint32_t ring=task.color?task.color:0xffffff;
@@ -1694,12 +1705,16 @@ struct IslandWindow::Impl {
             }
             if(timeWidth>0)c.Text(task.time,{x+w-timeWidth,top,timeWidth,21},10,0xffffff,(task.completed?.24f:.42f)*alpha,
                 WidgetTextWeight::Medium,WidgetTextAlign::Right);
-            if(writable){
-                workspaceHits.push_back({{x-6,top-1,22,23},toggle,task});
-                workspaceHits.push_back({{x+16,top-1,w-10,23},edit,task});
+            if(writable&&slot<TodoVisibleHitSlots){
+                const float hitTop=std::max(viewport.y,top-1),hitBottom=std::min(viewport.y+viewport.height,top+22);
+                if(hitBottom>hitTop){
+                    workspaceHits.push_back({{x-6,hitTop,22,hitBottom-hitTop},toggle,task});
+                    workspaceHits.push_back({{x+16,hitTop,w-10,hitBottom-hitTop},edit,task});
+                }
             }
+            ++slot;
         }
-        const float footY=y+ModuleHeight-20;
+        c.PopClip();
         if(writable){
             const std::wstring add=view.english?L"New":L"新待办";
             const float addWidth=c.MeasureText(add,10.5f,WidgetTextWeight::Semibold)+28;
@@ -1710,9 +1725,6 @@ struct IslandWindow::Impl {
             c.Text(add,{addX+20,footY,addWidth-22,20},10.5f,0xaebfff,alpha,WidgetTextWeight::Semibold);
             workspaceHits.push_back({{addX,footY,addWidth,20},720,{}});
         }
-        if(rows.size()>shown)
-            c.Text(view.english?L"+"+std::to_wstring(rows.size()-shown)+L" more":L"还有 "+std::to_wstring(rows.size()-shown)+L" 项",
-                {x+w-90,footY,90,20},10,0xffffff,.38f*alpha,WidgetTextWeight::Medium,WidgetTextAlign::Right);
     }
     bool ClockFlipShown()const{
         return visible&&!suppressed&&expanded&&!notice&&!notificationDetail&&!sampleRendering&&tuck.target<1&&
@@ -1857,51 +1869,6 @@ struct IslandWindow::Impl {
     }
     static bool Inside(WidgetRect rect,float x,float y){
         return x>=rect.x&&y>=rect.y&&x<rect.x+rect.width&&y<rect.y+rect.height;
-    }
-    WidgetRect EditHintRect() const {
-        constexpr float hintWidth=74,hintHeight=34;
-        const float left=std::clamp(static_cast<float>(editHintAnchor.x)+13,8.f,std::max(8.f,width.x-hintWidth-8));
-        const float top=std::clamp(static_cast<float>(editHintAnchor.y)+14,14.f,std::max(14.f,height.x-hintHeight-8));
-        return {left,top,hintWidth,hintHeight};
-    }
-    float EditHintProgress() const {
-        return editHintAnimating?std::clamp(static_cast<float>((Seconds()-editHintAnimationAt)/EditHintAnimationSeconds),0.f,1.f):1.f;
-    }
-    void EditHint(float alpha) {
-        if(!editWidget||!editHintVisible||!hoveredWidget||!expanded||page!=IslandPage::Music||notificationDetail)return;
-        const auto target=EditHintRect();
-        const float progress=EditHintProgress(),spring=SpringSettle(progress);
-        const float scale=.78f+.22f*spring,opacity=EaseOut(progress)*alpha;
-        const float w=target.width*scale,h=target.height*scale;
-        const float x=target.x+(target.width-w)/2,y=target.y+(target.height-h)/2+(1-spring)*5;
-        constexpr std::uint32_t bubble=0x22252b;
-        canvas->Polygon({x+8,y+5,x+20,y+5,x+2,y-6},0x000000,.22f*opacity);
-        canvas->Rounded({x+1,y+2,w,h},8,0x000000,.28f*opacity);
-        canvas->Polygon({x+8,y+4,x+20,y+4,x+2,y-6},bubble,.98f*opacity);
-        canvas->Rounded({x,y,w,h},8,bubble,.98f*opacity);
-        canvas->Text(view.english?L"Edit":L"编辑",{x,y,w,h},11*scale,0xffffff,opacity,
-            WidgetTextWeight::Medium,WidgetTextAlign::Center);
-    }
-    void ClearEditHint() {
-        if(hwnd)KillTimer(hwnd,EditHintTimer);
-        editHintVisible=false;
-        editHintAnimating=false;
-    }
-    void UpdateEditHint(std::optional<dynamic_island::ExpandedWidget> widget,LPARAM l) {
-        const float scale=96.f/static_cast<float>(CanvasDpi());
-        const POINT position{static_cast<LONG>(GET_X_LPARAM(l)*scale),static_cast<LONG>(GET_Y_LPARAM(l)*scale)};
-        if(widget==hoveredWidget){
-            if(widget&&!editHintVisible)editHintAnchor=position;
-            return;
-        }
-        ClearEditHint();
-        hoveredWidget=widget;
-        if(!widget||!editWidget||!expanded||Expansion()<.9f||notificationDetail||page!=IslandPage::Music)return;
-        editHintAnchor=position;
-        if(hwnd&&!SetTimer(hwnd,EditHintTimer,EditHintDelayMs,nullptr)){
-            editHintVisible=true;
-            editHintAnimationAt=Seconds();
-        }
     }
     void WorkspaceView(float w,float,float alpha) {
         workspaceHits.clear();
@@ -2530,7 +2497,6 @@ struct IslandWindow::Impl {
         CancelToolDrag();
         copiedHit=-1;
         homeSelectedExplicitly=next==IslandPage::Music;
-        if(next!=IslandPage::Music){ClearEditHint();hoveredWidget.reset();}
         if (!direction) {
             const auto pages = Pages();
             const auto from = std::find(pages.begin(), pages.end(), page), to = std::find(pages.begin(), pages.end(), next);
@@ -2584,6 +2550,24 @@ struct IslandWindow::Impl {
                 return;
             }
         }
+        if(expanded&&page==IslandPage::Music&&Workspace()&&!horizontal){
+            using W=dynamic_island::ExpandedWidget;
+            const float pointerX=local.x*scale,pointerY=local.y*scale;
+            const auto todo=std::find_if(workspaceWidgets.begin(),workspaceWidgets.end(),[&](const auto& item){
+                return item.widget==W::Todos&&Inside(item.rect,pointerX,pointerY);
+            });
+            if(todo!=workspaceWidgets.end()){
+                EnsureTodoRows();
+                if(todoRows.size()>4){
+                    const float limit=std::max(0.f,static_cast<float>(todoRows.size())*TodoRowHeight-(TodoListBottom-TodoListTop));
+                    const float next=std::clamp(todoScroll-static_cast<float>(delta)*36.f/WHEEL_DELTA,0.f,limit);
+                    if(next!=todoScroll){todoScroll=next;hoverHit=-1;pressed=-1;if(!animating)Place();}
+                    // Consume gestures over an overflowing task card even at
+                    // either edge, so they cannot turn into page navigation.
+                    return;
+                }
+            }
+        }
         // Over the calendar the wheel turns months; one step per gesture burst.
         if(!horizontal&&expanded&&Workspace()&&local.y*scale>=WorkspaceTop&&
            hoverHit>CalendarDayHit&&hoverHit<=CalendarAreaHit){
@@ -2611,7 +2595,7 @@ struct IslandWindow::Impl {
         const auto count = static_cast<std::ptrdiff_t>(pages.size());
         SetPage(pages[static_cast<std::size_t>(((index + (delta < 0 ? 1 : -1)) % count + count) % count)], delta < 0 ? 1 : -1);
     }
-    bool Draw() {
+    bool Draw(const POINT* screenOrigin=nullptr) {
         const float w = std::clamp(width.x, 1.f, CanvasWidth), h = std::clamp(height.x, 1.f, CanvasHeight);
         drawnWidth = w;
         drawnHeight = h;
@@ -2636,7 +2620,11 @@ struct IslandWindow::Impl {
         }
         const float e = Expansion();
         const float radius = Radius();
-        if (shape.x>0) {
+        if (Acrylic()) {
+            const float paneRadius=shape.x>0?0:radius; // FinishShape applies the attached outline.
+            canvas->Rounded({0,0,w,h},paneRadius,0x000000,1.f/255);
+            if(hwnd&&screenOrigin)PaintAcrylic(*canvas,hwnd,glass_scope::DynamicIsland,{0,0,w,h},paneRadius,screenOrigin,0,CanvasDpi());
+        } else if (shape.x>0) {
             canvas->Rounded({0,0,w,h},0,0x000000,Glass()?1.f/255:1.f);
         } else if (Glass()) {
             // Same as the calendar widget: the material alone, plus a near-invisible
@@ -2686,7 +2674,6 @@ struct IslandWindow::Impl {
         case IslandPage::Clipboard: case IslandPage::Files: ToolsView(w,h,content); break;
         }
         canvas->Offset(0, 0);
-        if(page==IslandPage::Music)EditHint(content);
         canvas->PopClip();
         canvas->PopClip();
         if(expanded&&!notificationDetail)Navigation(w,workspaceReveal*revealed);
@@ -2885,7 +2872,7 @@ struct IslandWindow::Impl {
         if (!hwnd || expanded == next) return;
         if(next&&copyFeedback&&tools->clipboardEnabled){page=IslandPage::Clipboard;homeSelectedExplicitly=false;}
         copyFeedback=false;copiedHit=-1;KillTimer(hwnd,CopyFeedbackTimer);SyncNoticeLayer();
-        if(!next){ClearEditHint();hoveredWidget.reset();SetHistoryDetail(0);}
+        if(!next)SetHistoryDetail(0);
         StopClockFlip();GetLocalTime(&compactData.time);clockFlip.Observe(compactData.time,GetTickCount64(),false);
         if (next && notice && notice->transient && !notificationDetail) ClearNotifications();
         expanded = next;
@@ -2950,8 +2937,6 @@ struct IslandWindow::Impl {
             for(const auto& hit:toolHits)if(Inside(hit.rect,x,y))return hit.action;
             return 299;
         }
-        if(editWidget&&editHintVisible&&hoveredWidget&&Inside(EditHintRect(),x,y))
-            return WorkspaceEditAction(*hoveredWidget);
         if(Workspace()){
             for(const auto& hit:workspaceHits){const auto& r=hit.rect;
                 if(x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height)return hit.action;
@@ -2970,19 +2955,6 @@ struct IslandWindow::Impl {
             if (std::abs(x - (cx + 72)) < 22) return 3;
         }
         return localY < 104 ? 0 : -1;
-    }
-    std::optional<dynamic_island::ExpandedWidget> WidgetAt(LPARAM l) const {
-        if(!editWidget||!expanded||Expansion()<.9f||notificationDetail||page!=IslandPage::Music)return {};
-        const float scale=96.f/static_cast<float>(CanvasDpi());
-        const float x=static_cast<float>(GET_X_LPARAM(l))*scale,y=static_cast<float>(GET_Y_LPARAM(l))*scale;
-        if(y<WorkspaceTop)return {};
-        if(x<0||x>=width.x||y<0||y>=height.x||dynamic_island::MorphShapeDistance(x,y,width.x,height.x,Radius(),shape.x)>0)return {};
-        if(editHintVisible&&hoveredWidget&&Inside(EditHintRect(),x,y))return hoveredWidget;
-        if(!Workspace())return dynamic_island::ExpandedWidget::Music;
-        for(const auto& hit:workspaceWidgets){const auto& r=hit.rect;
-            if(x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height)return hit.widget;
-        }
-        return {};
     }
     void RefreshTools(bool repaint=true) {
         CancelToolDrag();toolMotion.Reset();pressed=hoverHit=-1;
@@ -3233,12 +3205,12 @@ struct IslandWindow::Impl {
         if(hit==CalendarAreaHit)return;
         if(hit==720){if(todos.edit&&(!todos.writable||todos.writable()))todos.edit({},today);return;}
         if(hit==700||hit==701){if(act)act(hit==700?dynamic_island::Action::Focus:dynamic_island::Action::CancelFocus);return;}
-        if(hit>=810&&hit<814){
+        if(hit>=810&&hit<810+TodoVisibleHitSlots){
             const auto found=std::find_if(workspaceHits.begin(),workspaceHits.end(),[&](const auto& value){return value.action==hit;});
             if(found!=workspaceHits.end()&&found->todo&&todos.edit&&(!todos.writable||todos.writable()))todos.edit(found->todo->id,today);
             return;
         }
-        if(hit>=800&&hit<804){
+        if(hit>=800&&hit<800+TodoVisibleHitSlots){
             const auto found=std::find_if(workspaceHits.begin(),workspaceHits.end(),[&](const auto& value){return value.action==hit;});
             if(found==workspaceHits.end()||!found->todo||!todos.toggle||(todos.writable&&!todos.writable()))return;
             const auto id=found->todo->id;
@@ -3306,7 +3278,7 @@ struct IslandWindow::Impl {
         menuOpen = true;
         KillTimer(hwnd, CollapseTimer);
         const bool frosted = display.material == IslandMaterial::Frosted, none = display.material == IslandMaterial::None;
-        const UINT command = LumeWidgetMenu::ShowIsland(hwnd, at, frosted, none, editCountdown);
+        const UINT command = LumeWidgetMenu::ShowIsland(hwnd, at, frosted, none, editCountdown, true, Acrylic());
         menuOpen = false;
         Gdiplus::GdiplusShutdown(token);
         using dynamic_island::Action;
@@ -3314,6 +3286,7 @@ struct IslandWindow::Impl {
         case 7: if (act) act(Action::MaterialNone); break;
         case 8: if (act) act(Action::MaterialLiquid); break;
         case 9: if (act) act(Action::MaterialFrosted); break;
+        case LumeWidgetMenu::AcrylicCommand: if (act) act(Action::MaterialAcrylic); break;
         case 11: if (act) act(Action::Settings); break;
         case 12: if(editWidget)editWidget(dynamic_island::ExpandedWidget::Countdown,hwnd);break;
         case 1: if (act) act(Action::Close); break;  // May stop this window.
@@ -3337,7 +3310,7 @@ struct IslandWindow::Impl {
             SyncHoverExpansion();
         } else {
             KillTimer(hwnd, HoverTimer);
-            hoverHit = -1;hoveredWidget.reset();ClearEditHint();
+            hoverHit = -1;
             // Collapse after leaving: quickly when opened by hover, otherwise after a pause.
             if (expanded) SetTimer(hwnd, CollapseTimer, hoverExpanded ? 450 : 3500, nullptr);
             Activity(LeaveDelay, false);
@@ -3384,6 +3357,7 @@ struct IslandWindow::Impl {
                 self->copyFeedback=false;self->copiedHit=-1;self->notice.reset();self->queued.clear();self->SyncNoticeLayer();
                 self->expanded=self->hoverExpanded=self->notificationDetail=false;self->WatchOutside(false);
                 self->DetachGlass();self->clock.Pause();self->animating=false;
+                ForgetAcrylicWindow(hwnd);
             }
             return 0;
         case ForegroundMessage: self->CheckForeground(); return 0;
@@ -3466,6 +3440,7 @@ struct IslandWindow::Impl {
                 if (const auto now = Today(); now != self->today) {
                     self->today = now;
                     self->todoCacheValid = false;
+                    self->todoScroll = 0;
                     self->calendarInfo.clear();
                     if (self->visible && !self->animating) self->Place();
                 }
@@ -3491,25 +3466,6 @@ struct IslandWindow::Impl {
                 KillTimer(hwnd, HoverTimer);
                 if (self->display.hoverExpand&&self->hovered&&!self->suppressed&&!self->menuOpen&&
                     (!self->notice||!self->notice->transient)) self->Expand(true, true);
-                return 0;
-            case EditHintTimer:
-                if(self->editHintAnimating){
-                    if(self->EditHintProgress()>=1){
-                        self->editHintAnimating=false;
-                        KillTimer(hwnd,EditHintTimer);
-                    }
-                    if(!self->animating)self->Place();
-                    return 0;
-                }
-                KillTimer(hwnd,EditHintTimer);
-                if(self->hovered&&self->hoveredWidget&&self->editWidget&&self->expanded&&!self->suppressed&&
-                   !self->menuOpen&&!self->notificationDetail&&self->page==IslandPage::Music&&self->Expansion()>=.9f){
-                    self->editHintVisible=true;
-                    self->editHintAnimating=true;
-                    self->editHintAnimationAt=Seconds();
-                    if(!SetTimer(hwnd,EditHintTimer,16,nullptr))self->editHintAnimating=false;
-                    if(!self->animating)self->Place();
-                }
                 return 0;
             case CollapseTimer:
                 KillTimer(hwnd, CollapseTimer);
@@ -3554,9 +3510,6 @@ struct IslandWindow::Impl {
                 return 0;
             }
             self->Hover(true);
-            const auto widget=self->WidgetAt(l);
-            const bool changed=widget!=self->hoveredWidget;
-            self->UpdateEditHint(widget,l);
             const auto hit = self->Hit(l);
             SetCursor(LoadCursorW(nullptr,(hit==150||hit==151||hit==152||hit==HistoryTabHit||hit==HistoryBackHit||
                 (self->page==IslandPage::History&&hit>=HistoryRowHit&&hit<HistoryRowHit+static_cast<int>(self->historyActions.size()))||
@@ -3565,7 +3518,7 @@ struct IslandWindow::Impl {
                 (hit>=3100&&hit<3232)||(hit>=ClipboardItemFirst&&hit<ClipboardItemFirst+static_cast<int>(IslandClipboardMaxLimit))||
                 (hit>=ClipboardDeleteFirst&&hit<ClipboardDeleteFirst+static_cast<int>(IslandClipboardMaxLimit))||
                 (hit>=WorkspaceEditFirst&&hit<WorkspaceEditFirst+7))?IDC_HAND:IDC_ARROW));
-            if (changed||self->hoverHit != hit) {
+            if (self->hoverHit != hit) {
                 self->hoverHit = hit;
                 if (!self->animating) self->Place();
             }
@@ -3598,13 +3551,12 @@ struct IslandWindow::Impl {
         case WM_CONTEXTMENU: return 0;
         case WM_RBUTTONUP: {
             self->hoverHit = self->Hit(l);
-            const auto widget=self->WidgetAt(l);
             POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
             ClientToScreen(hwnd, &point);
             if(self->expanded&&self->page==IslandPage::Files&&self->hoverHit>=3100&&self->hoverHit<3132){
                 self->StagedMenu(static_cast<std::size_t>(self->hoverHit-3100),point);return 0;
             }
-            self->Menu(point,widget==dynamic_island::ExpandedWidget::Countdown);
+            self->Menu(point,self->hoverHit==WorkspaceEditAction(dynamic_island::ExpandedWidget::Countdown));
             return 0;
         }
         case WM_DPICHANGED:
@@ -3619,9 +3571,14 @@ struct IslandWindow::Impl {
             return 0;
         case WM_SETTINGCHANGE:
             self->InvalidateDisplayTiming();
+            if(w==SPI_SETDESKWALLPAPER && self->Acrylic())InvalidateAcrylicWallpaper();
             break;
+        case LumeAcrylicChangedMessage:
+            if(self->Acrylic()&&!self->suppressed&&!self->animating)self->Place();
+            return 0;
         case WM_CLOSE: if (self->act) self->act(dynamic_island::Action::Close); return 0;
         case WM_NCDESTROY:
+            ForgetAcrylicWindow(hwnd);
             if (!self->display.topmost) desktop_level::Forget(hwnd);
             RemovePropW(hwnd, lume::window_ids::DesktopWidgetProp);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -3662,6 +3619,7 @@ void IslandWindow::Stop() { impl_->Stop(); }
 bool IslandWindow::SetDisplay(const IslandDisplay& d) {
     if (!impl_->hwnd) { impl_->display = d; return true; }
     const auto previous = impl_->display;
+    if(previous.material==IslandMaterial::Acrylic&&d.material!=IslandMaterial::Acrylic)ForgetAcrylicWindow(impl_->hwnd);
     impl_->StopClockFlip();
     const bool startAutoHide = d.autoHide && !previous.autoHide;
     if (!impl_->Start(impl_->prefs, d)) {
@@ -3702,7 +3660,9 @@ void IslandWindow::Update(IslandPresentation view) {
     else if (impl_->visible && !impl_->animating && !IsIconic(impl_->hwnd)) impl_->Place();
 }
 void IslandWindow::Expand(bool expanded) { impl_->Expand(expanded); }
-void IslandWindow::SetTodoSource(IslandTodoSource source) { impl_->todos = std::move(source); impl_->todoCacheValid = false; }
+void IslandWindow::SetTodoSource(IslandTodoSource source) {
+    impl_->todos=std::move(source);impl_->todoCacheValid=false;impl_->todoScroll=0;
+}
 void IslandWindow::SetHistorySource(std::shared_ptr<const std::vector<IslandHistoryEntry>> history,
                                     std::function<bool(std::uint64_t)> openEntry,
                                     std::function<void(std::uint64_t)> deleteEntry) {
@@ -3800,6 +3760,7 @@ IslandPreviewFrame IslandWindow::Preview(const IslandDisplay& display,bool expan
     IslandPreviewFrame result;result.width=static_cast<unsigned>(p.Px(p.drawnWidth));result.height=static_cast<unsigned>(p.Px(p.drawnHeight));
     result.cornerRadius=p.Radius()*p.ScaleFactor();result.accent=p.accent;
     result.shapeMix=std::clamp(p.shape.x,0.f,1.f);result.topOffset=8*p.ScaleFactor()*(1-result.shapeMix);
+    result.contentScale=static_cast<float>(p.CanvasDpi())/96.f;
     result.animating=moving;
     if(result.width>p.bitmap.width||result.height>p.bitmap.height)return {};
     result.pixels.width=result.width;result.pixels.height=result.height;

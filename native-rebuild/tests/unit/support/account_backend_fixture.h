@@ -55,6 +55,7 @@ public:
             while (hold && (!cancel.Cancelled() || ignoreCancellation)) std::this_thread::sleep_for(std::chrono::milliseconds(5));
             if (!ignoreCancellation) cancel.Check();
             if (invalidGrant) return {400, R"({"error":"invalid_grant","error_description":"SECRET"})", "application/json"};
+            if (tokenHttpStatus != 200) return {tokenHttpStatus.load(), "{}", "application/json"};
             bool refresh = request.body.find("grant_type=refresh_token") != std::string::npos;
             std::string refreshToken = "fixture-refresh";
             if (rotateRefreshTokens) {
@@ -91,6 +92,7 @@ public:
             return Reply(signing.jwks);
         case Target::Userinfo:
             if (userinfoUnavailable) return {503, "{}", "application/json"};
+            if (userinfoHttpStatus != 200) return {userinfoHttpStatus.load(), "{}", "application/json"};
             return Reply({{"sub", wrongSubject ? "other-user" : subject}});
         case Target::Device:
             if (rejectDeviceOnce.exchange(false)) return {401, "{}", "application/json"};
@@ -101,12 +103,15 @@ public:
                 if (!ignoreCancellation) cancel.Check();
             }
             if (deviceUnavailable) return {503, "{}", "application/json"};
+            if (deviceHttpStatus != 200) return {deviceHttpStatus.load(), "{}", "application/json"};
             return Reply({{"ok", true}, {"active", !deviceInactive}});
         case Target::ProfileRead: {
             ++profileReads;
             while (holdProfileRead && !cancel.Cancelled()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
             cancel.Check();
             if (profileUnavailable) return {503, "{}", "application/json"};
+            if (rejectProfileOnce.exchange(false)) return {401, "{}", "application/json"};
+            if (profileHttpStatus != 200) return {profileHttpStatus.load(), "{}", "application/json"};
             Json profile{{"owner", "fixture-org"}, {"name", "fixture-name"},
                 {"id", wrongAccount ? "other-user" : (accountId.empty() ? subject : accountId)}, {"displayName", displayName}, {"email", email}, {"avatar", avatarUrl},
                 {"properties", {{"lume_vip", "true"}, {"lume_vip_expires_at", "2099-01-01T00:00:00.000Z"}}}};
@@ -139,7 +144,8 @@ public:
     std::atomic<int> rejectedRefreshReuses{0};
     std::atomic<int> deviceChecks{0}, profileReads{0}, profileWrites{0};
     std::atomic<unsigned> avatarPutStatus{200}, jwksStatus{200};
-    std::atomic<bool> rejectDeviceOnce{false};
+    std::atomic<unsigned> tokenHttpStatus{200}, userinfoHttpStatus{200}, deviceHttpStatus{200}, profileHttpStatus{200};
+    std::atomic<bool> rejectDeviceOnce{false}, rejectProfileOnce{false};
     std::atomic<bool> hold{false}, ignoreCancellation{false}, invalidGrant{false}, wrongSubject{false},
         wrongAccount{false}, deviceInactive{false}, deviceUnavailable{false}, unsafeUpload{false}, omitRefreshId{false},
         rotateRefreshTokens{false}, userinfoUnavailable{false}, profileUnavailable{false},

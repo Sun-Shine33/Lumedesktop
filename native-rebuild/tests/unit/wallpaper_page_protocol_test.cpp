@@ -37,6 +37,10 @@ int main() {
         LR"({"version":1,"scope":"wallpaper","action":"download","id":"official.v2"})");
     Expect(dotted&&dotted->id=="official.v2",
         "page commands accept every ID accepted by the catalog");
+    const auto cancel=ParseWallpaperPageJson(
+        LR"({"version":1,"scope":"wallpaper","action":"cancelDownload","id":"official.v2"})");
+    Expect(cancel&&cancel->action==WallpaperAction::CancelDownload&&cancel->id=="official.v2",
+        "a single download is cancelled by its safe wallpaper ID");
     for(const auto* input:{
         LR"({"version":1,"scope":"wallpaper","action":"apply","id":"../elsewhere","display":"1"})",
         LR"({"version":1,"scope":"wallpaper","action":"apply","id":"ok","display":"01"})",
@@ -45,6 +49,9 @@ int main() {
         LR"({"version":1,"scope":"wallpaper","action":"volume","display":"1","value":101})",
         LR"({"version":1,"scope":"wallpaper","action":"volume","display":"1","value":1.5})",
         LR"({"version":1,"scope":"wallpaper","action":"download","id":"ok","url":"https://elsewhere/video"})",
+        LR"({"version":1,"scope":"wallpaper","action":"cancelDownload"})",
+        LR"({"version":1,"scope":"wallpaper","action":"cancelDownload","id":"../elsewhere"})",
+        LR"({"version":1,"scope":"wallpaper","action":"cancelDownload","id":"ok","display":"1"})",
         LR"({"version":1,"scope":"wallpaper","action":"import","path":"C:/private"})",
         LR"({"version":1,"scope":"wallpaper","action":"refreshVideos","url":"https://elsewhere/manifest.json"})",
         LR"({"version":1,"scope":"wallpaper","action":"stopAll","action":"import"})",

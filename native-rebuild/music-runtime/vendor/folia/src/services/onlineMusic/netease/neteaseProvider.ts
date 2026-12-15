@@ -357,12 +357,27 @@ const getLyrics = async (
         };
     }
 
-    const response = await neteaseApi.getLyric(toNeteaseId(song.id));
-    const processed = await processNeteaseLyrics(
-        typeof neteaseApi.getProcessedLyricPayload === 'function'
-            ? neteaseApi.getProcessedLyricPayload(response)
-            : response,
-    );
+    const songId = toNeteaseId(song.id);
+    const response = await neteaseApi.getLyric(songId);
+    const payload = typeof neteaseApi.getProcessedLyricPayload === 'function'
+        ? neteaseApi.getProcessedLyricPayload(response)
+        : response;
+    let processed = await processNeteaseLyrics(payload);
+    // The two NetEase routes may return different lyric revisions. Preserve
+    // word-by-word lyrics and explicit no-lyric results from the primary route.
+    if ((response?.code === 200 || response?.data?.code === 200) &&
+        response?.nolyric !== true && payload?.nolyric !== true &&
+        !processed.isPureMusic && !processed.mainLrc?.trim() && !processed.yrcLrc?.trim()) {
+        try {
+            const fallback = await neteaseApi.getLegacyLyric(songId);
+            if (fallback?.code === 200 || fallback?.data?.code === 200) {
+                const parsed = await processNeteaseLyrics(neteaseApi.getProcessedLyricPayload(fallback));
+                if (parsed.lyrics?.lines.length) processed = parsed;
+            }
+        } catch {
+            // An unavailable fallback should not replace the primary answer.
+        }
+    }
     return {
         lyrics: processed.lyrics,
         mainText: processed.mainLrc,

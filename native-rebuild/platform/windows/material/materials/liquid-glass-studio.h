@@ -62,7 +62,7 @@ cbuffer GlassConstants : register(b0) {
   float4 glareControl;        // angle (rad), factor, range, hardness
   float4 glareControl2;       // convergence, opposite factor, Fresnel factor, Fresnel range
   float4 edgeControl;         // Fresnel hardness, dark edge factor, width (CSS px), range
-  float4 edgeControl2;        // dark edge fade, softness (CSS px), lighting
+  float4 edgeControl2;        // dark edge fade, softness (CSS px), lighting, neutral outer shadow
   float4 shadowControl;       // factor, expand (CSS px), offset of the shadow shape (CSS px, y up)
 };
 static const float PI = 3.14159265358979;
@@ -350,7 +350,11 @@ float4 main(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
 
   float4 direct = desktopTexture.SampleLevel(linearClamp, sampleUv(screenPoint), 0);
   float3 fallback = direct.rgb / max(direct.a, 0.0001);
-  float4 outside = shadowPixel(fallback, saturate(direct.a), shadow);
+  // The Dock can rise across an application's or taskbar's boundary. Its
+  // outer shadow must shade the actual composition, without replaying any
+  // captured colour over whatever is underneath at presentation time.
+  float4 outside = edgeControl2.w > 0.5 ? float4(0.0, 0.0, 0.0, shadow)
+                                       : shadowPixel(fallback, saturate(direct.a), shadow);
   if (coverage <= 0.0) return outside;
   if (direct.a < 0.0001) return float4(0.0, 0.0, 0.0, 0.0);
 

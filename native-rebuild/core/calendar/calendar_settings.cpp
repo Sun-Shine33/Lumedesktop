@@ -15,6 +15,7 @@ std::string_view MaterialName(Material material) noexcept {
     case Material::FrostedGlass: return "frosted-glass";
     case Material::Solid: return "solid";
     case Material::None: return "none";
+    case Material::Acrylic: return "acrylic";
     }
     return {};
 }
@@ -23,6 +24,7 @@ std::optional<Material> ParseMaterial(std::string_view name) noexcept {
     if (name == "frosted-glass") return Material::FrostedGlass;
     if (name == "solid") return Material::Solid;
     if (name == "none") return Material::None;
+    if (name == "acrylic") return Material::Acrylic;
     return std::nullopt;
 }
 bool ValidRgba(Rgba value) noexcept {

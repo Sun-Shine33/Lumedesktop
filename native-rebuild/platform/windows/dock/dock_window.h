@@ -15,6 +15,7 @@ namespace lume::platform::windows {
 // uniformly; 100 is the standard size.
 struct DockAppearance {
     bool frosted = false;
+    bool acrylic = false;
     bool transparent = false;  // no glass: only the icons are drawn
     bool reflection = false;   // mirrored, fading icons below the row
     int reflectionRatio = dock::DefaultReflectionRatio;
@@ -68,6 +69,8 @@ struct DockWindowPorts {
     std::function<void(std::uint64_t handle)> focusWindow;
     std::function<DockSystemTrayStatus()> systemTray;
     bool publishSlots = true;
+    // Queue an internal drop onto the bin. Completion arrives on the Dock UI thread.
+    std::function<bool(const dock::Item& source, const dock::Item& bin)> recycleItem;
 };
 // The Dock: a glass bar at desktop level, positioned in the primary work
 // area (bottom-centre by default), with a transparent icon layer above it so icons can magnify past the
@@ -125,6 +128,7 @@ public:
     std::size_t DragSlot() const;
     std::string CollectionTarget() const;
     bool DropPathsAt(const std::vector<std::string>& paths, POINT screen);
+    void CompleteRecycle(const std::string& targetPath, bool recycled);
     // Testing: true while springs are still settling.
     bool Animating() const;
     // Testing: an item's current animated scale.
@@ -138,6 +142,12 @@ public:
     bool Removing() const;
     // Testing: the window drawn as a live thumbnail for items[index], if any.
     bool HasThumbnail(std::size_t index) const;
+    // Testing: the text drawn on an open gallery card.
+    std::wstring PreviewCaption(std::uint64_t window) const;
+    // Testing: the composited card bitmap while the gallery is open.
+    const WidgetBitmap& PreviewBitmap() const;
+    // Testing: the last composited icon layer, including drag feedback.
+    const WidgetBitmap& IconLayerBitmap() const;
     // Testing: retained minimize snapshots, including entries without pixels.
     std::size_t CachedSnapshotCount() const;
     bool HasCachedSnapshot(std::uint64_t window) const;

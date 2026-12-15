@@ -1,4 +1,5 @@
 #include "platform/windows/calendar/calendar_month_picker.h"
+#include "platform/windows/material/acrylic_foreground.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include <windowsx.h>
 #include <algorithm>
@@ -7,8 +8,8 @@
 namespace lume::platform::windows {
 namespace { constexpr wchar_t kClass[]=L"LumeNativeCalendarMonthPicker"; }
 CalendarMonthPicker::~CalendarMonthPicker() { closed_={}; Close(); }
-bool CalendarMonthPicker::Open(HINSTANCE instance,HWND owner,CalendarRect screen,unsigned dpi,const calendar::Preferences& p,calendar::Date selected,calendar::Date today,std::function<void(int,int)> select,std::function<void(bool)> closed,bool materialReady) {
-    Close(); owner_=owner; preferences_=p; dpi_=dpi; width_=screen.width; height_=screen.height;
+bool CalendarMonthPicker::Open(HINSTANCE instance,HWND owner,CalendarRect screen,unsigned dpi,const calendar::Preferences& p,calendar::Date selected,calendar::Date today,std::function<void(int,int)> select,std::function<void(bool)> closed,bool materialReady,uint32_t glassScope) {
+    Close(); owner_=owner; preferences_=p; dpi_=dpi; width_=screen.width; height_=screen.height;glassScope_=glassScope;
     select_=std::move(select); closed_=std::move(closed);
     view_={selected.year,selected.month,selected.month+2,false,{},selected,today,0,false};
     view_.materialReady=materialReady;view_.opaque=opaque_;
@@ -24,13 +25,18 @@ bool CalendarMonthPicker::Open(HINSTANCE instance,HWND owner,CalendarRect screen
 void CalendarMonthPicker::Close(bool restoreFocus) {
     if(!window_) {renderer_.reset();return;}
     const auto notify=closed_; const auto owner=owner_; const auto old=window_;
-    window_=nullptr; DestroyWindow(old);renderer_.reset();
+    window_=nullptr; DestroyWindow(old);renderer_.reset();acrylicCanvas_.reset();acrylicBackground_={};
     if(restoreFocus&&IsWindow(owner)) SetFocus(owner);
     if(notify) notify(restoreFocus);
 }
 void CalendarMonthPicker::Paint() {
     if(!window_) return;
     CalendarBitmap frame; if(!renderer_||!renderer_->RenderPicker(preferences_,view_,width_,height_,dpi_,frame)) return;
+    if(preferences_.MaterialChoice()==calendar::Material::Acrylic) {
+        if(!acrylicCanvas_)acrylicCanvas_=std::make_unique<WidgetCanvas>();
+        BlendAcrylicBehind(*acrylicCanvas_,acrylicBackground_,frame.pixels,frame.width,frame.height,dpi_,
+            window_,glassScope_,8.f);
+    }
     BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=static_cast<LONG>(frame.width);info.bmiHeader.biHeight=-static_cast<LONG>(frame.height);info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;
     HDC screen=GetDC(nullptr),dc=CreateCompatibleDC(screen);void* pixels=nullptr;HBITMAP dib=CreateDIBSection(screen,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
     if(dc&&dib&&pixels) { std::memcpy(pixels,frame.pixels.data(),frame.pixels.size()*4);auto old=SelectObject(dc,dib);POINT source{};SIZE size{static_cast<LONG>(frame.width),static_cast<LONG>(frame.height)};BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};UpdateLayeredWindow(window_,screen,nullptr,&size,dc,&source,0,&blend,ULW_ALPHA);SelectObject(dc,old); }
@@ -109,6 +115,9 @@ LRESULT CALLBACK CalendarMonthPicker::WindowProc(HWND w,UINT m,WPARAM wp,LPARAM 
     if(m==WM_NCCREATE) {self=static_cast<CalendarMonthPicker*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);self->window_=w;SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
     if(!self) return DefWindowProcW(w,m,wp,lp);
     switch(m) {
+    case LumeAcrylicChangedMessage:
+        if(self->preferences_.MaterialChoice()==calendar::Material::Acrylic)self->Paint();
+        return 0;
     case WM_ERASEBKGND:return 1;
     case WM_KEYDOWN:self->Key(static_cast<UINT>(wp));return 0;
     case WM_CHAR:
@@ -130,8 +139,10 @@ LRESULT CALLBACK CalendarMonthPicker::WindowProc(HWND w,UINT m,WPARAM wp,LPARAM 
     case WM_KILLFOCUS:if(reinterpret_cast<HWND>(wp)!=self->owner_) self->Close(false);return 0;
     case WM_CLOSE:self->Close(false);return 0;
     case WM_NCDESTROY:{
+        ForgetAcrylicWindow(w);
         SetWindowLongPtrW(w,GWLP_USERDATA,0);
-        if(self->window_==w){self->window_=nullptr;self->renderer_.reset();const auto callback=self->closed_;if(callback)callback(false);}
+        if(self->window_==w){self->window_=nullptr;self->renderer_.reset();self->acrylicCanvas_.reset();
+            self->acrylicBackground_={};const auto callback=self->closed_;if(callback)callback(false);}
         return DefWindowProcW(w,m,wp,lp);
     }
     default:break;

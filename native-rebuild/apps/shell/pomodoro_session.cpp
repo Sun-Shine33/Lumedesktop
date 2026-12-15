@@ -73,14 +73,15 @@ struct PomodoroSession::Impl{
         WidgetShellPorts ports;
         ports.type="pomodoro";ports.windowTitle=L"Lume 番茄钟";
         ports.enable=ui::PageCommand::PomodoroEnable;ports.disable=ui::PageCommand::PomodoroDisable;
-        ports.liquid=ui::PageCommand::PomodoroLiquidGlass;ports.frosted=ui::PageCommand::PomodoroFrostedGlass;ports.none=ui::PageCommand::PomodoroMaterialNone;
+        ports.liquid=ui::PageCommand::PomodoroLiquidGlass;ports.frosted=ui::PageCommand::PomodoroFrostedGlass;ports.none=ui::PageCommand::PomodoroMaterialNone;ports.acrylic=ui::PageCommand::PomodoroAcrylic;
         ports.reset=ui::PageCommand::PomodoroReset;
+        ports.scaleFirst=ui::PageCommand::PomodoroScaleFirst;ports.scaleLast=ui::PageCommand::PomodoroScaleLast;
         ports.draw=[this](WidgetCanvas& canvas,float w,float h){width=w;height=h;DrawPomodoro(canvas,w,h,timer.State(),stored.look,hover,pressed);};
         ports.menu=[this](HWND owner,POINT point,const widget::Preferences& prefs,bool canCreate){
             // The timer is worked from the widget's buttons and the settings
             // page; the menu has only what every widget's menu has.
             return LumeWidgetMenu::ShowPanel(owner,point,{},L"番茄钟样式",kStyleNames,stored.look.style,prefs.frosted,prefs.locked,
-                canCreate?L"新建番茄钟":nullptr,prefs.transparent);
+                canCreate?L"新建番茄钟":nullptr,prefs.transparent,true,prefs.acrylic);
         };
         ports.command=[this](UINT command){
             if(command>=LumeWidgetMenu::PanelStyleCommand&&command<LumeWidgetMenu::PanelStyleCommand+kPomodoroStyles){

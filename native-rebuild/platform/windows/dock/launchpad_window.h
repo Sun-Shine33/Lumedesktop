@@ -58,17 +58,17 @@ public:
     enum class Presentation { Launchpad, CollectionPopup };
     LaunchpadWindow(HINSTANCE, LaunchpadPorts, Presentation = Presentation::Launchpad);
     ~LaunchpadWindow();
-    bool Show(RECT dock, bool frosted, dock::Edge edge = dock::Edge::Bottom, bool transparent = false);
+    bool Show(RECT dock, bool frosted, dock::Edge edge = dock::Edge::Bottom, bool transparent = false, bool acrylic = false);
     // Creates the window and its glass while hidden, so the first Show does not
     // pay the material start-up during its opening animation.
-    bool Prepare(RECT dock, bool frosted, dock::Edge edge = dock::Edge::Bottom, bool transparent = false);
+    bool Prepare(RECT dock, bool frosted, dock::Edge edge = dock::Edge::Bottom, bool transparent = false, bool acrylic = false);
     // Animated close; Visible() is false immediately.
     void Hide();
     bool Visible() const;
     // Re-reads entries, keeping the query and clamping the page.
     void Refresh();
     void SetFrosted(bool);
-    void SetMaterial(bool frosted, bool transparent);
+    void SetMaterial(bool frosted, bool transparent, bool acrylic = false);
     bool SetAppearance(int panelScale,int iconScale);
     // Maximized, the launchpad fills the monitor's work area above the Dock
     // with square corners; otherwise it is the centred panel.

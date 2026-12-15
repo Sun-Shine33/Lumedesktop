@@ -1,4 +1,5 @@
 import {islandStyleWidgets} from './island-styles.js';
+import {isGeoWeatherCity} from './weather-location.js';
 import {validIslandToolsCommand,validIslandToolsState} from './island-tools-protocol.js';
 import {validGlassSettingsCommand,validGlassSettingsState} from './glass-settings-protocol.js';
 import {validTodoBoardCommand,validTodoBoardState} from "./todo-board.js";
@@ -24,12 +25,13 @@ import {validExpandedLayout} from './expanded-widgets.js';
 // "sevenSegment" and "pixel" are retired: the host shows "simple" for them.
 const styles = ["welfare", "mond", "insideDream", "simple", "largeDate", "analogClassic", "digitalCard", "analogMinimal", "analogSquare", "cityCard"];
 const themes = ["spacious", "split", "todo", "island", "tile", "grid", "countdown", "remaining"];
-const materials = ["liquid-glass", "frosted-glass", "none"];
+const materials = ["liquid-glass", "frosted-glass", "acrylic", "none"];
 // The time widget can also sit bare on the desktop.
 const clockMaterials = ["none", ...materials];
 // The calendar also has an opaque "solid" panel.
 const calendarMaterials = [...materials, "solid"];
-const cities = ["auto","beijing","shanghai","guangzhou","shenzhen","hangzhou","chengdu","wuhan","nanjing"];
+const cities = ["auto","beijing","shanghai","guangzhou","shenzhen","hangzhou","chengdu","wuhan","nanjing","zhengzhou"];
+const validWeatherCity = value => cities.includes(value) || isGeoWeatherCity(value);
 const taskbarErrors = ["","load","save","busy","unsupported","missing-payload","payload-integrity","conflict",
   "discover","read-appearance","apply-appearance","read-auto-hide","apply-auto-hide","core-start",
   "core-exited","core-stop","cancelled","recovery","watch","system-effects-disabled","runtime","read-visibility","apply-visibility","framework-install","core-access-denied",
@@ -76,7 +78,7 @@ export function validWallpaperMediaUrl(value, allowEmpty = false) {
 }
 function validWallpaperState(m) {
   if (!exactKeys(m,["version","type","revision","status","error","loadStatus","playerAvailable",
-    "catalogStatus","catalogError","displays","download","pauseFullscreen"],["catalog","library","likedIds"])) return false;
+    "catalogStatus","catalogError","displays","download","pauseFullscreen"],["catalog","library","likedIds","downloadQueue"])) return false;
   const text = value => typeof value === "string";
   const count = value => integerIn(value,0,Number.MAX_SAFE_INTEGER);
   if (!count(m.revision) || !["idle","busy"].includes(m.status) ||
@@ -90,6 +92,8 @@ function validWallpaperState(m) {
     ["video","image"].includes(item.kind) && validWallpaperMediaUrl(item.thumbnail,true) && count(item.bytes);
   if (Object.hasOwn(m,"likedIds") && (!Array.isArray(m.likedIds) ||
     !m.likedIds.every(wallpaperId) || new Set(m.likedIds).size!==m.likedIds.length)) return false;
+  if (Object.hasOwn(m,"downloadQueue") && (!Array.isArray(m.downloadQueue) ||
+    !m.downloadQueue.every(wallpaperId) || new Set(m.downloadQueue).size!==m.downloadQueue.length)) return false;
   if (Object.hasOwn(m,"catalog") && !unique(m.catalog, item => exactKeys(item,["id","title","kind","thumbnail","url","width","height","bytes","libraryId"],["heroThumbnail","homeOrder"]) &&
     media(item) && validWallpaperMediaUrl(item.url,wallpaperId(item.libraryId)) && count(item.width) && count(item.height) &&
     (!Object.hasOwn(item,"heroThumbnail") || validWallpaperMediaUrl(item.heroThumbnail,true)) &&
@@ -128,7 +132,7 @@ function validWallpaperEngagement(m) {
 }
 function validWallpaperCommand(action, fields) {
   if (["snapshot","refresh","refreshVideos","import","stopAll","cancel","endPreview","endStats"].includes(action)) return exactKeys(fields,[]);
-  if (["download","remove","preview","applyAll","stats"].includes(action)) return exactKeys(fields,["id"]) && wallpaperId(fields.id);
+  if (["download","cancelDownload","remove","preview","applyAll","stats"].includes(action)) return exactKeys(fields,["id"]) && wallpaperId(fields.id);
   if (action === "like") return exactKeys(fields,["id","value"]) && wallpaperId(fields.id) && typeof fields.value==="boolean";
   if (action === "apply") return exactKeys(fields,["id","display"]) && wallpaperId(fields.id) && wallpaperDisplay(fields.display);
   if (["pause","resume","stop"].includes(action)) return exactKeys(fields,["display"]) && wallpaperDisplay(fields.display);
@@ -154,8 +158,11 @@ function validCalendarMessage(m) {
   if (!exactKeys(m,["version","type","calendar","saved","error","materialStatus"],["loadStatus","result","instance","instances"])) return false;
   // Several calendars: which one this is and how many are on the desktop.
   if ((m.instance !== undefined || m.instances !== undefined) && !validInstances(m)) return false;
-  if (!exactKeys(m.calendar,["enabled","theme","material","textColor","highlightColor","locked","running"],["panelColor"])) return false;
+  if (!exactKeys(m.calendar,["enabled","theme","material","textColor","highlightColor","locked","running"],["panelColor","width","height"])) return false;
   if (Object.hasOwn(m.calendar,"panelColor") && !color(m.calendar.panelColor)) return false;
+  if ((Object.hasOwn(m.calendar,"width") !== Object.hasOwn(m.calendar,"height")) ||
+      (Object.hasOwn(m.calendar,"width") && (!Number.isInteger(m.calendar.width)||m.calendar.width<152||m.calendar.width>1440||
+       !Number.isInteger(m.calendar.height)||m.calendar.height<152||m.calendar.height>720))) return false;
   if (!["enabled","locked","running"].every(key=>typeof m.calendar[key] === "boolean")) return false;
   if (!themes.includes(m.calendar.theme) || !calendarMaterials.includes(m.calendar.material) || !color(m.calendar.textColor) || !color(m.calendar.highlightColor)) return false;
   if (typeof m.saved !== "boolean" || !["","invalid","runtime","save","rollback","load"].includes(m.error) || !["transparent-fallback","native-ready","native-starting","inactive"].includes(m.materialStatus)) return false;
@@ -401,7 +408,7 @@ export function validHostMessage(m) {
     (!Object.hasOwn(m,"generation") || integerIn(m.generation,1,0xffffffff));
   if (m.type === "window") return typeof m.fullscreen === "boolean";
   if (m.type === "navigate") return m.page === "applicationSettings"
-    ? exactKeys(m,["version","type","page","section"]) && ["general","user","autostart","diagnostics","support","about"].includes(m.section)
+    ? exactKeys(m,["version","type","page","section"]) && ["general","performance","user","autostart","diagnostics","support","about"].includes(m.section)
     : m.page==='dynamicIsland'?exactKeys(m,['version','type','page'],['section'])&&
       (!Object.hasOwn(m,'section')||m.section==='notifications'||islandStyleWidgets.includes(m.section))
     : m.page==='radial'?exactKeys(m,['version','type','page'],['section'])&&
@@ -487,12 +494,13 @@ export function validHostMessage(m) {
     const required=[...widgetKeys,"city","loading","weatherError","cacheWriteFailed","hasWeather","systemLocation","instance","instances"];
     if(!validInstances(m))return false;
     const data=["source","fetchedAt","sourceUpdatedAt","validAt","remainingDay"];
-    if(!exactKeys(m,required,["style",...(m.hasWeather?data:[])]))return false;
+    if(!exactKeys(m,required,["style",...(m.hasWeather?[...data,"approximateLocation"]:[])]))return false;
     if(m.style!==undefined&&!["1","2","3","4"].includes(m.style))return false;
-    return validWidgetState(m,152) && cities.includes(m.city) &&
+    return validWidgetState(m,152) && validWeatherCity(m.city) &&
       ["loading","cacheWriteFailed","hasWeather"].every(key=>typeof m[key]==="boolean") &&
       ["","location","unavailable","retry-delayed","cancelled"].includes(m.weatherError) &&
       ["on","off","unknown"].includes(m.systemLocation) &&
+      (!Object.hasOwn(m,"approximateLocation") || (m.city==="auto" && typeof m.approximateLocation==="boolean")) &&
       (!m.hasWeather || (data.every(key=>Object.hasOwn(m,key)) &&
         ["qweather","met-norway"].includes(m.source) && typeof m.remainingDay==="boolean" &&
         ["fetchedAt","sourceUpdatedAt","validAt"].every(key=>Number.isSafeInteger(m[key])&&m[key]>=0)));
@@ -522,8 +530,10 @@ export function validHostMessage(m) {
     // The performance widget also reports its style and gauge colour, the
     // to-do list its panel colour: both are set from their settings pages.
     const extra=m.type==="performance-state"?["style","color","instance","instances"]:m.type==="todayTodo-state"?["color"]:["instance","instances"];
-    if(extra.includes("instances")&&!validInstances(m))return false;
-    return exactKeys(m,[...widgetKeys,...extra]) && validWidgetState(m,152,m.type==="todayTodo-state"?220:m.type==="performance-state"?152:320) &&
+    const optional=m.type==="todayTodo-state"?["instance","instances"]:[];
+    if((extra.includes("instances")||m.instance!==undefined||m.instances!==undefined)&&
+       !validInstances(m,m.type==="todayTodo-state"?32:16))return false;
+    return exactKeys(m,[...widgetKeys,...extra],optional) && validWidgetState(m,152,m.type==="todayTodo-state"?220:m.type==="performance-state"?152:320) &&
       (!extra.includes("style") || ["1","2","3"].includes(m.style)) && (!extra.includes("color") || hexColor(m.color));
   }
   if (m.type === "spectrum-state") {
@@ -538,7 +548,9 @@ export function validHostMessage(m) {
   if (m.type === "reminder-status") return exactKeys(m,["version","type","available"]) && typeof m.available === "boolean";
   if (m.error !== undefined && !["", "save", "runtime", "rollback"].includes(m.error)) return false;
   if (m.clock?.running !== undefined && typeof m.clock.running !== "boolean") return false;
-  if (m.clock?.scale !== undefined && (!Number.isInteger(m.clock.scale) || m.clock.scale < 50 || m.clock.scale > 300 || m.clock.scale % 10)) return false;
+  if (m.clock?.scale !== undefined && (!Number.isInteger(m.clock.scale) || m.clock.scale < 40 || m.clock.scale > 300 || m.clock.scale % 10)) return false;
+  if ((m.clock?.width !== undefined || m.clock?.height !== undefined) &&
+      ![m.clock.width,m.clock.height].every(value=>integerIn(value,76,720))) return false;
   for (const key of ["x", "y"]) if (m.clock?.[key] !== undefined && (!Number.isInteger(m.clock[key]) || m.clock[key] < -32768 || m.clock[key] > 32767)) return false;
   for (const [key, max] of [["alpha",255],["color",0xffffff]]) if (m.clock?.[key] !== undefined && (!Number.isInteger(m.clock[key]) || m.clock[key] < 0 || m.clock[key] > max)) return false;
   for (const key of ["locked", "customColor"]) if (m.clock?.[key] !== undefined && typeof m.clock[key] !== "boolean") return false;
@@ -705,14 +717,14 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (action==='countdownStyle' && ['standard','violet'].includes(value)) ||
             (action==='animationSpeed' && ['slow','normal','fast'].includes(value)) ||
             (action==='bounce' && ['subtle','normal','bouncy'].includes(value)) ||
-            (action==='material' && ['none','liquid-glass','frosted-glass'].includes(value)))))) ||
+            (action==='material' && ['none','liquid-glass','frosted-glass','acrylic'].includes(value)))))) ||
         (kind === "ready" && parts.length === 1) ||
         (kind === 'radial' && ((parts.length===2 && action==='reset') ||
           (parts.length===3 && ((['enabled','capture'].includes(action) && typeof value==='boolean') ||
             (action==='material' && materials.includes(value)) ||
             (action==='shortcut' && validRadialShortcut(value)))))) ||
         (kind === 'dock' && ((parts.length===2 && action==='reset') ||
-          (parts.length===3 && ((['enabled','reflection','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','showStartMenu','launchpadEnabled','systemTray','summonEnabled','summonCapture'].includes(action) && typeof value==='boolean') ||
+          (parts.length===3 && ((['enabled','reflection','showRunning','runningPreview','animation','animateRestore','animateLaunch','animateClose','showStartMenu','launchpadEnabled','systemTray','showNotificationArea','summonEnabled','summonCapture'].includes(action) && typeof value==='boolean') ||
             (action==='screen' && integerIn(value,0,64)) ||
             (action==='summonMode' && validDockSummonMode(value)) ||
             (action==='summonShortcut' && validDockSummonShortcut(value)) ||
@@ -755,11 +767,13 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
            (["enabled","yearly"].includes(action) && typeof value === "boolean") || (action === "material" && materials.includes(value)))))) ||
         (kind === "performance" && action === "resource-snapshot" && parts.length === 2) ||
         (kind === "performance" && action === "style" && parts.length === 3 && ["1","2","3"].includes(value)) ||
-        (["weather","performance","almanac","calendar","clock","spectrum","organizer","pomodoro","countdown","moments"].includes(kind) &&
-          action === "instance" && parts.length === 3 && integerIn(value,1,kind==="organizer"?organizerMaxCollections:16)) ||
+        (["weather","performance","almanac","calendar","clock","spectrum","organizer","pomodoro","countdown","moments","todayTodo"].includes(kind) &&
+          action === "instance" && parts.length === 3 && integerIn(value,1,kind==="organizer"?organizerMaxCollections:kind==="todayTodo"?32:16)) ||
         (["performance","spectrum","todayTodo","clock"].includes(kind) && action === "color" && parts.length === 2) ||
         (kind === "clock" && parts.length === 2 && ["position","center","centerHorizontal"].includes(action)) ||
-        (kind === "clock" && action === "scale" && parts.length === 3 && integerIn(value,50,300)) ||
+        (kind === "clock" && action === "scale" && parts.length === 3 && integerIn(value,40,300)) ||
+        (["weather","almanac","performance","todayTodo","calendar","moments","pomodoro","countdown"].includes(kind) &&
+          action === "scale" && parts.length === 3 && integerIn(value,50,300)) ||
         (kind === "spectrum" && ((parts.length===2 && action==="reset") ||
           (parts.length===3 && ((action==="enabled" && typeof value==="boolean") ||
             (action==="style" && ["pulse","blocks","waves"].includes(value)) || (action==="size" && integerIn(value,50,300)))) ||
@@ -767,7 +781,7 @@ export function createBridge(webview = globalThis.window?.chrome?.webview) {
             (value==="barGap" && integerIn(parts[3],0,12)))))) ||
         (kind === "weather" && action === "refresh" && parts.length === 2) ||
         (kind === "weather" && action === "location-settings" && parts.length === 2) ||
-        (kind === "weather" && action === "city" && parts.length === 3 && cities.includes(value)) ||
+        (kind === "weather" && action === "city" && parts.length === 3 && validWeatherCity(value)) ||
         (kind === "weather" && action === "style" && parts.length === 3 && ["1","2","3","4"].includes(value)) ||
         (kind === "organizer" && action === "rename" && parts.length === 2) ||
         (kind === "organizer" && action === "iconScale" && parts.length === 3 && integerIn(value,50,120)) ||

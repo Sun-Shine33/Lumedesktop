@@ -71,6 +71,19 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
     if (message.empty() || message.size() > longestMessage.size()) {
         return PageCommand::Invalid;
     }
+    constexpr std::wstring_view weatherCityPrefix = L"v1|weather|city|geo-";
+    if (message.substr(0, weatherCityPrefix.size()) == weatherCityPrefix) {
+        const auto digits = message.substr(weatherCityPrefix.size());
+        char id[14] = {'g', 'e', 'o', '-'};
+        if (digits.empty() || digits.size() > sizeof(id) - 4) return PageCommand::Invalid;
+        for (std::size_t index = 0; index < digits.size(); ++index) {
+            if (digits[index] < L'0' || digits[index] > L'9') return PageCommand::Invalid;
+            id[index + 4] = static_cast<char>(digits[index]);
+        }
+        if (const auto index = weather::SearchCityIndex({id, digits.size() + 4}))
+            return static_cast<PageCommand>(static_cast<int>(PageCommand::WeatherSearchCityFirst) + static_cast<int>(*index));
+        return PageCommand::Invalid;
+    }
     struct NumericCommand { std::wstring_view prefix; int minimum,maximum; PageCommand first; };
     constexpr NumericCommand numericCommands[] {
         {L"v1|dynamicIsland|leftWidget|",0,30,PageCommand::IslandLeftWidgetFirst},
@@ -86,11 +99,20 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|dock|summonShortcut|",0,4095,PageCommand::DockSummonShortcutFirst},
         {L"v1|dock|iconScale|",50,120,PageCommand::DockIconScaleFirst},
         {L"v1|organizer|iconScale|",50,120,PageCommand::OrganizerIconScaleFirst},
-        {L"v1|clock|scale|",50,300,PageCommand::ClockScaleFirst},
+        {L"v1|clock|scale|",40,300,PageCommand::ClockScaleFirst},
+        {L"v1|weather|scale|",50,300,PageCommand::WeatherScaleFirst},
+        {L"v1|almanac|scale|",50,300,PageCommand::AlmanacScaleFirst},
+        {L"v1|performance|scale|",50,300,PageCommand::PerformanceScaleFirst},
+        {L"v1|todayTodo|scale|",50,300,PageCommand::TodayTodoScaleFirst},
+        {L"v1|calendar|scale|",50,300,PageCommand::CalendarScaleFirst},
+        {L"v1|moments|scale|",50,300,PageCommand::MomentsScaleFirst},
+        {L"v1|pomodoro|scale|",50,300,PageCommand::PomodoroScaleFirst},
+        {L"v1|countdown|scale|",50,300,PageCommand::CountdownScaleFirst},
         {L"v1|weather|instance|",1,16,PageCommand::WeatherInstanceFirst},
         {L"v1|performance|instance|",1,16,PageCommand::PerformanceInstanceFirst},
         {L"v1|almanac|instance|",1,16,PageCommand::AlmanacInstanceFirst},
         {L"v1|calendar|instance|",1,16,PageCommand::CalendarInstanceFirst},
+        {L"v1|todayTodo|instance|",1,32,PageCommand::TodayTodoInstanceFirst},
         {L"v1|clock|instance|",1,16,PageCommand::ClockInstanceFirst},
         {L"v1|spectrum|instance|",1,16,PageCommand::SpectrumInstanceFirst},
         {L"v1|organizer|instance|",1,64,PageCommand::OrganizerInstanceFirst},
@@ -186,6 +208,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|dynamicIsland|material|none",PageCommand::IslandMaterialNone},
         {L"v1|dynamicIsland|material|liquid-glass",PageCommand::IslandMaterialLiquid},
         {L"v1|dynamicIsland|material|frosted-glass",PageCommand::IslandMaterialFrosted},
+        {L"v1|dynamicIsland|material|acrylic",PageCommand::IslandMaterialAcrylic},
         {L"v1|dynamicIsland|shape|standard",PageCommand::IslandShapeStandard},
         {L"v1|dynamicIsland|shape|capsule",PageCommand::IslandShapeCapsule},
         {L"v1|dynamicIsland|clockStyle|simple",PageCommand::IslandClockSimple},
@@ -212,6 +235,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|todayTodo|enabled|false",PageCommand::TodayTodoDisable},
         {L"v1|todayTodo|material|liquid-glass",PageCommand::TodayTodoLiquidGlass},
         {L"v1|todayTodo|material|frosted-glass",PageCommand::TodayTodoFrostedGlass},
+        {L"v1|todayTodo|material|acrylic",PageCommand::TodayTodoAcrylic},
         {L"v1|todayTodo|material|solid",PageCommand::TodayTodoSolid},
         {L"v1|todayTodo|material|none",PageCommand::TodayTodoMaterialNone},
         {L"v1|todayTodo|reset",PageCommand::TodayTodoReset},
@@ -240,6 +264,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|clock|material|none", PageCommand::ClockMaterialNone},
         {L"v1|clock|material|liquid-glass", PageCommand::ClockMaterialLiquid},
         {L"v1|clock|material|frosted-glass", PageCommand::ClockMaterialFrosted},
+        {L"v1|clock|material|acrylic", PageCommand::ClockMaterialAcrylic},
         {L"v1|clock|reset", PageCommand::ClockReset},
         {L"v1|clock|color", PageCommand::ClockColor},
         {L"v1|clock|position", PageCommand::ClockPosition},
@@ -263,6 +288,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|calendar|theme|remaining", PageCommand::CalendarRemaining},
         {L"v1|calendar|material|liquid-glass", PageCommand::CalendarLiquidGlass},
         {L"v1|calendar|material|frosted-glass", PageCommand::CalendarFrostedGlass},
+        {L"v1|calendar|material|acrylic", PageCommand::CalendarAcrylic},
         {L"v1|calendar|material|solid", PageCommand::CalendarSolid},
         {L"v1|calendar|material|none", PageCommand::CalendarMaterialNone},
         {L"v1|calendar|textColor", PageCommand::CalendarTextColor},
@@ -273,6 +299,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|performance|enabled|false", PageCommand::PerformanceDisable},
         {L"v1|performance|material|liquid-glass", PageCommand::PerformanceLiquidGlass},
         {L"v1|performance|material|frosted-glass", PageCommand::PerformanceFrostedGlass},
+        {L"v1|performance|material|acrylic", PageCommand::PerformanceAcrylic},
         {L"v1|performance|material|none", PageCommand::PerformanceMaterialNone},
         {L"v1|performance|reset", PageCommand::PerformanceReset},
         {L"v1|spectrum|enabled|true", PageCommand::SpectrumEnable},
@@ -286,12 +313,14 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|almanac|enabled|false", PageCommand::AlmanacDisable},
         {L"v1|almanac|material|liquid-glass", PageCommand::AlmanacLiquidGlass},
         {L"v1|almanac|material|frosted-glass", PageCommand::AlmanacFrostedGlass},
+        {L"v1|almanac|material|acrylic", PageCommand::AlmanacAcrylic},
         {L"v1|almanac|material|none", PageCommand::AlmanacMaterialNone},
         {L"v1|almanac|reset", PageCommand::AlmanacReset},
         {L"v1|weather|enabled|true", PageCommand::WeatherEnable},
         {L"v1|weather|enabled|false", PageCommand::WeatherDisable},
         {L"v1|weather|material|liquid-glass", PageCommand::WeatherLiquidGlass},
         {L"v1|weather|material|frosted-glass", PageCommand::WeatherFrostedGlass},
+        {L"v1|weather|material|acrylic", PageCommand::WeatherAcrylic},
         {L"v1|weather|material|none", PageCommand::WeatherMaterialNone},
         {L"v1|weather|reset", PageCommand::WeatherReset},
         {L"v1|weather|refresh", PageCommand::WeatherRefresh},
@@ -305,6 +334,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|weather|city|chengdu", PageCommand::WeatherCityChengdu},
         {L"v1|weather|city|wuhan", PageCommand::WeatherCityWuhan},
         {L"v1|weather|city|nanjing", PageCommand::WeatherCityNanjing},
+        {L"v1|weather|city|zhengzhou", PageCommand::WeatherCityZhengzhou},
         {L"v1|weather|style|1", PageCommand::WeatherStyle1},
         {L"v1|weather|style|2", PageCommand::WeatherStyle2},
         {L"v1|weather|style|3", PageCommand::WeatherStyle3},
@@ -313,6 +343,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|organizer|enabled|false", PageCommand::OrganizerDisable},
         {L"v1|organizer|material|liquid-glass", PageCommand::OrganizerLiquidGlass},
         {L"v1|organizer|material|frosted-glass", PageCommand::OrganizerFrostedGlass},
+        {L"v1|organizer|material|acrylic", PageCommand::OrganizerAcrylic},
         {L"v1|organizer|material|none", PageCommand::OrganizerMaterialNone},
         {L"v1|organizer|reset", PageCommand::OrganizerReset},
         {L"v1|organizer|showNames|true", PageCommand::OrganizerShowNamesOn},
@@ -324,6 +355,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|pomodoro|enabled|false", PageCommand::PomodoroDisable},
         {L"v1|pomodoro|material|liquid-glass", PageCommand::PomodoroLiquidGlass},
         {L"v1|pomodoro|material|frosted-glass", PageCommand::PomodoroFrostedGlass},
+        {L"v1|pomodoro|material|acrylic", PageCommand::PomodoroAcrylic},
         {L"v1|pomodoro|material|none", PageCommand::PomodoroMaterialNone},
         {L"v1|pomodoro|reset", PageCommand::PomodoroReset},
         {L"v1|pomodoro|autoStart|true", PageCommand::PomodoroAutoStartOn},
@@ -338,6 +370,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|countdown|enabled|false", PageCommand::CountdownDisable},
         {L"v1|countdown|material|liquid-glass", PageCommand::CountdownLiquidGlass},
         {L"v1|countdown|material|frosted-glass", PageCommand::CountdownFrostedGlass},
+        {L"v1|countdown|material|acrylic", PageCommand::CountdownAcrylic},
         {L"v1|countdown|material|none", PageCommand::CountdownMaterialNone},
         {L"v1|countdown|reset", PageCommand::CountdownReset},
         {L"v1|countdown|preset|custom", PageCommand::CountdownPresetFirst},
@@ -359,6 +392,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|moments|enabled|false", PageCommand::MomentsDisable},
         {L"v1|moments|material|liquid-glass", PageCommand::MomentsLiquidGlass},
         {L"v1|moments|material|frosted-glass", PageCommand::MomentsFrostedGlass},
+        {L"v1|moments|material|acrylic", PageCommand::MomentsAcrylic},
         {L"v1|moments|material|none", PageCommand::MomentsMaterialNone},
         {L"v1|moments|reset", PageCommand::MomentsReset},
         {L"v1|moments|shuffle|true", PageCommand::MomentsShuffleOn},
@@ -398,6 +432,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|radial|enabled|false", PageCommand::RadialDisable},
         {L"v1|radial|material|liquid-glass", PageCommand::RadialLiquidGlass},
         {L"v1|radial|material|frosted-glass", PageCommand::RadialFrostedGlass},
+        {L"v1|radial|material|acrylic", PageCommand::RadialAcrylic},
         {L"v1|radial|material|none", PageCommand::RadialMaterialNone},
         {L"v1|radial|reset", PageCommand::RadialReset},
         {L"v1|radial|capture|true", PageCommand::RadialCaptureBegin},
@@ -406,6 +441,7 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|dock|enabled|false", PageCommand::DockDisable},
         {L"v1|dock|material|liquid-glass", PageCommand::DockLiquidGlass},
         {L"v1|dock|material|frosted-glass", PageCommand::DockFrostedGlass},
+        {L"v1|dock|material|acrylic", PageCommand::DockAcrylic},
         {L"v1|dock|reset", PageCommand::DockReset},
         {L"v1|dock|positionMode|center", PageCommand::DockPositionModeCenter},
         {L"v1|dock|positionMode|left", PageCommand::DockPositionModeLeft},
@@ -435,6 +471,8 @@ PageCommand ParsePageCommand(std::wstring_view message) noexcept {
         {L"v1|dock|showRunning|false", PageCommand::DockShowRunningOff},
         {L"v1|dock|systemTray|true", PageCommand::DockSystemTrayOn},
         {L"v1|dock|systemTray|false", PageCommand::DockSystemTrayOff},
+        {L"v1|dock|showNotificationArea|true", PageCommand::DockNotificationAreaOn},
+        {L"v1|dock|showNotificationArea|false", PageCommand::DockNotificationAreaOff},
         {L"v1|dock|summonEnabled|true", PageCommand::DockSummonEnable},
         {L"v1|dock|summonEnabled|false", PageCommand::DockSummonDisable},
         {L"v1|dock|summonMode|shortcut", PageCommand::DockSummonShortcutMode},

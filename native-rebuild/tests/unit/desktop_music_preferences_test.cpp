@@ -116,6 +116,7 @@ int main() {
     if (!files.Write(path.u8string(), legacy)) return 1;
     lume::shell::DesktopApplicationOptions options;
     options.verification = true;
+    options.verificationBuiltInMusic = true;
     options.startHidden = true;
     options.clockPreferencesPath = (root / "clock.json").u8string();
     options.calendarPreferencesPath = (root / "calendar.json").u8string();

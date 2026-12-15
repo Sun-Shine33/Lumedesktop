@@ -417,6 +417,32 @@ void PublicDataValidation() {
             "invalid public response cannot enter page or registry");
     }
 }
+void LargeHomeProjection() {
+    Fixture fixture;
+    auto page = Page();
+    std::string description = "a";
+    for (int i = 0; i < 766; ++i) description += u8"\u97f3";
+    Require(description.size() == 2299, "fixture description matches the reported UTF-8 byte count");
+    page["tracks"][0]["liked"] = true;
+    const Json playlist{{"title", "Fixture playlist"}, {"owned", true},
+        {"description", description}, {"trackCount", 879}};
+    page["playlists"] = Json::array();
+    for (int i = 0; i < 68; ++i) {
+        auto entry = playlist;
+        entry["id"] = "netease:list-" + std::to_string(i);
+        page["playlists"].push_back(std::move(entry));
+    }
+    fixture.answer = [&](std::string_view, const Json&, const Cancelled&) { return page; };
+    MusicOnlineSession session(fixture.Options());
+    session.HandlePage(Command("home", 1));
+    const auto result = Complete(session);
+    Require(result["status"] == "ready" && result.dump().size() > 51795 &&
+        result["data"]["playlists"].size() == 68, "large home results preserve their full list of playlists");
+    Require(result["data"]["playlists"][0]["description"] == description.substr(0, 2047),
+        "old-runtime descriptions are shortened only at a UTF-8 character boundary");
+    Require(!result["data"]["playlists"][0].contains("trackCount") && !result["data"]["tracks"][0].contains("liked"),
+        "legacy facade metadata stays outside the strict public schema");
+}
 void QQLikedCollectionProjection() {
     Fixture fixture;
     auto page = Page("qq:favorite");
@@ -717,6 +743,7 @@ int main(int argc, char** argv) {
     if (test.empty() || test == "parser") Parser();
     if (test.empty() || test == "acquire") AccountChangeDuringAcquire();
     if (test.empty() || test == "projection") PublicDataValidation();
+    if (test.empty() || test == "projection") LargeHomeProjection();
     if (test.empty() || test == "projection") QQLikedCollectionProjection();
     if (test.empty() || test == "paging") PagedRegistry();
     if (test.empty() || test == "paging" || test == "likes") BackgroundLikedSnapshots();

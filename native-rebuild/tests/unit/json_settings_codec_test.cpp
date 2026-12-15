@@ -71,6 +71,9 @@ void TestNewStylesAndExistingThreeProfileFiles() {
         restored.clock.Active().material==lume::clock::kMaterialNone &&
         restored.clock.profiles[lume::clock::Index(lume::clock::Style::AnalogSquare)].material==lume::clock::kMaterialFrosted,
         "bare and frosted cards keep their independent choices after reload");
+    value.clock.Active().material=lume::clock::kMaterialAcrylic;
+    Expect(codec.Encode(value,encoded) && codec.Decode(encoded,restored) &&
+        restored.clock.Active().material==lume::clock::kMaterialAcrylic,"Acrylic cards retain their material after reload");
     // A legacy schema 3 file can contain only the original three profiles.
     const std::string profile=R"({"x":120,"y":240,"scale":170,"color":1193046,"alpha":164,"customColor":true,"locked":true,"material":2})";
     const std::string old=R"({"schemaVersion":3,"clock":{"enabled":true,"style":"mond","profiles":{"welfare":)"+
@@ -114,6 +117,34 @@ void TestLegacyMigrationAndInvalidProfiles() {
     Expect(!codec.Encode(value, encoded), "reject color overflow");
 }
 
+void TestResizedCardAndOldGeometry() {
+    using namespace lume::clock;
+    lume::settings::JsonSettingsCodec codec;
+    lume::settings::SettingsSnapshot saved, restored;
+    saved.clock.style = "digitalCard";
+    auto& card = saved.clock.Active();
+    card.x = -220; card.y = 91; card.scale = 150;
+    card.material = kMaterialFrosted;
+    std::string encoded;
+    Expect(codec.Encode(saved,encoded) && codec.Decode(encoded,restored) &&
+        CardWidth(restored.clock.Active()) == 285 && CardHeight(restored.clock.Active()) == 285,
+        "an existing profile at 150% keeps its 190-DIP square basis");
+    card.legacySize = true;
+    Expect(codec.Encode(saved,encoded) && encoded.find("\"width\"") == std::string::npos &&
+        codec.Decode(encoded,restored) && CardWidth(restored.clock.Active()) == 228,
+        "previously unresized pre-upgrade cards keep their 152-DIP square basis");
+    card.width = 351; card.height = 197;
+    Expect(codec.Encode(saved,encoded) && codec.Decode(encoded,restored) &&
+        restored.clock.Active().x == -220 && restored.clock.Active().y == 91 && restored.clock.Active().scale == 150 &&
+        restored.clock.Active().material == kMaterialFrosted && CardWidth(restored.clock.Active()) == 351 &&
+        CardHeight(restored.clock.Active()) == 197 && CardWidth(restored.clock.profiles[Index(Style::AnalogSquare)]) == 190,
+        "non-square card geometry round trips with appearance and leaves other profiles alone");
+    const auto widthAt = encoded.find(",\"width\":351");
+    Expect(widthAt != std::string::npos, "resized card persists its width");
+    encoded.erase(widthAt, sizeof(",\"width\":351")-1);
+    Expect(!codec.Decode(encoded,restored), "incomplete width/height pair is rejected");
+}
+
 void TestCorruptDocumentsCannotBePartiallyAccepted() {
     lume::settings::JsonSettingsCodec codec;
     std::string valid;
@@ -136,6 +167,7 @@ int main() {
     TestInvalidClockPreferencesAreRejected();
     TestLegacyMigrationAndInvalidProfiles();
     TestNewStylesAndExistingThreeProfileFiles();
+    TestResizedCardAndOldGeometry();
     TestCorruptDocumentsCannotBePartiallyAccepted();
     return 0;
 }

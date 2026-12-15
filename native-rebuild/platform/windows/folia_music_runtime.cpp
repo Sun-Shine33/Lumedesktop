@@ -24,10 +24,18 @@ std::filesystem::path ExecutableDirectory() {
     if (!size || size >= 32768) throw std::runtime_error("unavailable");
     return std::filesystem::path(value).parent_path();
 }
+[[noreturn]] void RuntimeFailure(const std::exception& error, const music::auth::Cancelled& cancelled) {
+    music::auth::CheckCancelled(cancelled);
+    const std::string_view code(error.what());
+    if (code == "runtime-integrity" || code == "runtime-archive" || code == "runtime-archive-unavailable")
+        throw std::runtime_error(error.what());
+    throw std::runtime_error("runtime-download");
+}
 std::string PublicError(const Json& error) {
     const auto code = error.is_string() ? error.get<std::string>() : error.is_object() ? error.value("code", std::string{}) : std::string{};
     for (const auto* known : {"network", "timeout", "service", "unavailable", "unsupported", "invalid-response", "storage",
-             "expired", "signed-out", "not-found", "not-playable", "preview-only", "rate-limited", "access-denied", "cancelled"})
+             "expired", "signed-out", "not-found", "not-playable", "protected-audio", "preview-only",
+             "rate-limited", "access-denied", "cancelled"})
         if (code == known) return code;
     return "service";
 }
@@ -154,7 +162,7 @@ struct FoliaMusicRuntime::Impl {
         Close();
         std::filesystem::path directory;
         try { directory = EnsureFoliaRuntime(ExecutableDirectory(), root, cancelled); }
-        catch (...) { music::auth::CheckCancelled(cancelled); throw std::runtime_error("runtime-download"); }
+        catch (const std::exception& error) { RuntimeFailure(error, cancelled); }
         const auto executable = directory / L"LumeMusicProviderHost.exe";
         const auto script = directory / L"main.cjs";
         if (!std::filesystem::is_regular_file(executable) || !std::filesystem::is_regular_file(script) || root.empty())
@@ -282,7 +290,7 @@ void FoliaMusicRuntime::Prepare(const music::auth::Cancelled& cancelled,
     while (!lock.try_lock_for(std::chrono::milliseconds(20))) music::auth::CheckCancelled(stop);
     music::auth::CheckCancelled(stop);
     try { EnsureFoliaRuntime(ExecutableDirectory(), impl_->root, stop, phase); }
-    catch (...) { music::auth::CheckCancelled(stop); throw std::runtime_error("runtime-download"); }
+    catch (const std::exception& error) { RuntimeFailure(error, stop); }
 }
 bool FoliaMusicRuntime::SourceAllowed(std::string_view value) const {
     std::lock_guard lock(impl_->mutex);

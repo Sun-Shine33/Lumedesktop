@@ -10,13 +10,14 @@ test('独立设置模块验证固定快照，不接受旧更新协议或凭据',
   assert.ok(existsSync(moduleUrl),'需要独立 application-settings.js');
   const {mountApplicationSettings,isApplicationSettingsSnapshot}=await import(moduleUrl);
   assert.equal(typeof mountApplicationSettings,'function');
-  const message={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:'dark-violet',balancedMode:true,autostart:false,
+  const message={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:'dark-violet',performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,
     busy:false,error:'',update:{status:'idle',version:'',progress:0}};
   assert.equal(isApplicationSettingsSnapshot(message),true);
   assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:true}),true);
   assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:false,interfaceScale:70}),true);
   assert.equal(isApplicationSettingsSnapshot({...message,updateReminders:'yes'}),false);
-  for(const fields of [{language:'fr'},{uiTheme:'bright-red'},{balancedMode:1},{autostart:null},{busy:'true'},{revision:-1},
+  for(const fields of [{language:'fr'},{uiTheme:'bright-red'},
+    {performanceSettings:{...message.performanceSettings,algorithm:'unknown'}},{autostart:null},{busy:'true'},{revision:-1},
     {revision:Infinity},{error:'<script>'},{token:'secret'},{update:{status:'latest',version:'',progress:0}},
     {update:{status:'available',version:'2',progress:101}}])
     assert.equal(isApplicationSettingsSnapshot({...message,...fields}),false,JSON.stringify(fields));

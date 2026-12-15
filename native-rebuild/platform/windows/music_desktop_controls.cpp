@@ -75,7 +75,7 @@ std::wstring Time(double seconds) {
 
 struct Layout {
     WidgetRect artwork, title, artist, elapsed, remaining, seek, buttons[3];
-    float titleSize, artistSize, timeSize, iconSize;
+    float titleSize, artistSize, timeSize;
 };
 
 Layout Arrange(float w, float h) {
@@ -85,7 +85,6 @@ Layout Arrange(float w, float h) {
     const float row[] = {24, 28, 32}, button[] = {40, 48, 64}, spacing[] = {28, 38, 54};
     const float metaGap[] = {12, 16, 20};
     const float titleSize[] = {16, 20, 25}, artistSize[] = {13, 15, 19}, timeSize[] = {11, 12, 14};
-    const float iconSize[] = {26, 30, 38};
     const float x = px[tier], y = py[tier], b = button[tier], content = w - 2*x;
     const float by = h - pb[tier] - b, sy = by - gap[tier] - row[tier];
     const float cy = y + (sy - gap[tier] - y - cover[tier]) / 2;
@@ -95,7 +94,7 @@ Layout Arrange(float w, float h) {
         {tx, cy+cover[tier]/2, tw, cover[tier]/2},
         {x, sy, timeWidth, row[tier]}, {w-x-timeWidth, sy, timeWidth, row[tier]},
         {x+timeWidth+9, sy, content-2*timeWidth-18, row[tier]}, {},
-        titleSize[tier], artistSize[tier], timeSize[tier], iconSize[tier]};
+        titleSize[tier], artistSize[tier], timeSize[tier]};
     for (int i = 0; i < 3; ++i)
         result.buttons[i] = {w/2-b/2+(i-1)*(b+spacing[tier]), by, b, b};
     return result;
@@ -134,25 +133,24 @@ void Ellipsis(WidgetCanvas& canvas, const std::wstring& text, WidgetRect rect,
 
 void Triangle(WidgetCanvas& canvas, float cx, float cy, float width, float height,
               bool left, float alpha) {
-    for (float x = 0; x < width; x += .5f) {
-        const float half = height*.5f*(1-x/width);
-        const float px = cx+(left ? width*.5f-x : x-width*.5f);
-        canvas.Line(px, cy-half, px, cy+half, 0xffffff, alpha, .6f);
-    }
+    const float w = width-2, h = height-2;
+    const float tip = cx+(left ? -w/2 : w/2), base = cx+(left ? w/2 : -w/2);
+    canvas.Polygon({base, cy-h/2, tip, cy, base, cy+h/2}, 0xffffff, alpha, 2);
 }
 
-void DrawTransportIcon(WidgetCanvas& canvas, WidgetRect r, float iconSize,
+void DrawTransportIcon(WidgetCanvas& canvas, WidgetRect r,
                        int index, bool playing, bool enabled) {
     const float alpha = enabled ? 1.f : .3f;
-    const float cx = r.x+r.width/2, cy = r.y+r.height/2, size = iconSize*.42f;
+    const float cx = r.x+r.width/2, cy = r.y+r.height/2, scale = r.width/40.f;
     if (index == 1 && playing) {
-        canvas.Rounded({cx-size*.65f, cy-size, size*.4f, size*2}, 1, 0xffffff, alpha);
-        canvas.Rounded({cx+size*.25f, cy-size, size*.4f, size*2}, 1, 0xffffff, alpha);
+        canvas.Rounded({cx-7*scale, cy-10*scale, 5*scale, 20*scale}, 2*scale, 0xffffff, alpha);
+        canvas.Rounded({cx+2*scale, cy-10*scale, 5*scale, 20*scale}, 2*scale, 0xffffff, alpha);
     } else if (index == 1) {
-        Triangle(canvas, cx+1, cy, size*1.6f, size*2, false, alpha);
+        Triangle(canvas, cx+scale, cy, 18*scale, 22*scale, false, alpha);
     } else {
-        Triangle(canvas, cx-size*.55f, cy, size*1.05f, size*1.8f, index == 0, alpha);
-        Triangle(canvas, cx+size*.55f, cy, size*1.05f, size*1.8f, index == 0, alpha);
+        const bool left = index == 0;
+        Triangle(canvas, cx-(left ? 6.f : -6.f)*scale, cy, 10*scale, 15*scale, left, alpha);
+        Triangle(canvas, cx+(left ? 6.f : -6.f)*scale, cy, 10*scale, 15*scale, left, alpha);
     }
 }
 
@@ -463,16 +461,19 @@ struct MusicDesktopControls::Impl {
         ports.event = [this](HWND hwnd, UINT msg, WPARAM w, LPARAM l) { return Input(hwnd, msg, w, l); };
         ports.action = [this](WidgetAction action, const widget::Preferences& bounds) {
             const auto request = materialHandler;
-            if (request && (action == WidgetAction::Liquid || action == WidgetAction::Frosted)) {
-                try { request(action == WidgetAction::Frosted, window->Handle()); } catch (...) {}
+            if (request && (action == WidgetAction::Liquid || action == WidgetAction::Frosted || action == WidgetAction::Acrylic)) {
+                try { request(action, window->Handle()); } catch (...) {}
                 return;
             }
             prefs = bounds;
             switch (action) {
             case WidgetAction::Close: Hide(); break;
             case WidgetAction::Lock: prefs.locked = !prefs.locked; window->Configure(prefs); break;
-            case WidgetAction::Liquid: prefs.frosted = false; window->Configure(prefs); break;
-            case WidgetAction::Frosted: prefs.frosted = true; window->Configure(prefs); break;
+            case WidgetAction::Liquid: case WidgetAction::Frosted: case WidgetAction::Acrylic:
+                prefs.frosted = action == WidgetAction::Frosted;
+                prefs.acrylic = action == WidgetAction::Acrylic;
+                window->Configure(prefs);
+                break;
             case WidgetAction::Reset:
                 prefs = widget::Defaults(MusicDesktopControls::Limits);
                 prefs.enabled = true; window->Configure(prefs); break;
@@ -937,22 +938,30 @@ struct MusicDesktopControls::Impl {
             layout.title, layout.titleSize, 1, true);
         Ellipsis(canvas, state.canToggle ? (state.artist.empty() ? state.album : state.artist) : L"",
             layout.artist, layout.artistSize, .7f);
-        const auto position = seeking ? preview : state.position;
-        const auto elapsed = state.canSeek ? Time(position) : L"--:--";
-        const auto remaining = state.canSeek ? L"-"+Time(state.duration-position) : L"--:--";
+        const bool hasTimeline = state.duration > 0;
+        const auto position = hasTimeline ? std::clamp(seeking ? preview : state.position, 0.0, state.duration) : 0.0;
+        const auto elapsed = hasTimeline ? Time(position) : L"--:--";
+        const auto remaining = hasTimeline ? L"-"+Time(state.duration-position) : L"--:--";
         const auto textWidth = std::max(canvas.MeasureText(elapsed, layout.timeSize),
             canvas.MeasureText(remaining, layout.timeSize));
         const float timeSize = layout.timeSize*std::min(1.f, layout.elapsed.width/std::max(1.f, textWidth));
         canvas.Text(elapsed, layout.elapsed, timeSize, 0xffffff, .72f);
         canvas.Text(remaining, layout.remaining, timeSize, 0xffffff, .72f, false, WidgetTextAlign::Right);
         const auto seek = layout.seek;
-        const float progress = state.canSeek ? static_cast<float>(position/state.duration) : 0;
-        canvas.Rounded({seek.x, seek.y+seek.height/2-2.5f, seek.width, 5}, 2.5f, 0xffffff, .25f);
-        if (progress > 0) canvas.Rounded({seek.x, seek.y+seek.height/2-2.5f, seek.width*progress, 5}, 2.5f, 0xffffff);
-        if (state.canSeek) canvas.Rounded({seek.x+seek.width*progress-5, seek.y+seek.height/2-5, 10, 10}, 5, 0xffffff);
+        const float progress = hasTimeline ? static_cast<float>(position/state.duration) : 0;
+        canvas.Rounded({seek.x, seek.y+seek.height/2-3, seek.width, 6}, 3, 0xffffff, .34f);
+        if (progress > 0) canvas.Rounded({seek.x, seek.y+seek.height/2-3, seek.width*progress, 6}, 3, 0xffffff);
+        if (hasTimeline) canvas.Rounded({seek.x+seek.width*progress-5, seek.y+seek.height/2-5, 10, 10}, 5, 0xffffff);
         if (focus == 3) canvas.Line(seek.x, seek.y+seek.height-1, seek.x+seek.width, seek.y+seek.height-1, 0xffffff);
-        for (int i = 0; i < 3; ++i)
-            DrawTransportIcon(canvas, layout.buttons[i], layout.iconSize, i, state.playing, Enabled(i));
+        for (int i = 0; i < 3; ++i) {
+            const auto& button = layout.buttons[i];
+            if (Enabled(i) && (hover == i || pressed == i || focus == i)) {
+                const float highlight = pressed == i ? .18f : .11f;
+                canvas.Rounded({button.x+2, button.y+2, button.width-4, button.height-4},
+                    (button.height-4)/2, 0xffffff, highlight);
+            }
+            DrawTransportIcon(canvas, layout.buttons[i], i, state.playing, Enabled(i));
+        }
     }
 
     HINSTANCE instance;
@@ -1033,6 +1042,7 @@ bool MusicDesktopControls::Configure(const widget::Preferences& prefs) {
     impl_->prefs = prefs; return true;
 }
 void MusicDesktopControls::SetMaterialSelectionHandler(MaterialHandler handler) { impl_->materialHandler = std::move(handler); }
+void MusicDesktopControls::SetGlassScope(std::uint32_t scope) { impl_->window->SetGlassScope(scope); }
 bool MusicDesktopControls::Show() { return impl_->Show(); }
 void MusicDesktopControls::Hide() { impl_->Hide(); }
 bool MusicDesktopControls::Visible() const { return impl_->window->Handle() != nullptr; }

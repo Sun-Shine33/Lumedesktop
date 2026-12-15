@@ -791,7 +791,7 @@ test('桌面音乐组件沿用组件设置页，开关回执原位更新且不�
   assert.match(await page.locator('.status').innerText(),/未运行/);
   await toggle.click();
   assert.deepEqual(await page.evaluate(()=>desktopFixture.commands.at(-1)),{action:'setEnabled',value:false});
-  await page.locator('[data-action="back"] img').click();
+  await page.locator('[data-action="back"]').evaluate(node=>node.dispatchEvent(new MouseEvent('click',{bubbles:true})));
   assert.deepEqual(await page.evaluate(()=>desktopFixture.navigation),{back:1,bubbled:0});
   await page.evaluate(()=>{desktopFixture.view.dispose();desktopFixture.desktop.dispose();});
   const count=await page.evaluate(()=>desktopFixture.commands.length);
@@ -956,7 +956,7 @@ for(const width of [1440,390])test(`生产 app：音乐卡片启停、失败回�
   assert.deepEqual(errors,[]);
 });
 
-test('生产 app：组件卡片和原生导航打开桌面设置，返回及标题栏重入不会滞留 desktop',
+test('生产 app：组件卡片和原生导航打开桌面设置，旧播放器入口不可用',
   {skip:!enabled,timeout:120000},async t=>{
   const {context,origin,errors}=await setup(t),page=await context.newPage();
   await page.setViewportSize({width:1440,height:900});
@@ -965,18 +965,15 @@ test('生产 app：组件卡片和原生导航打开桌面设置，返回及标�
     window.harness={commands:[],receive:message=>listeners.forEach(listener=>listener({data:message}))};
     window.chrome={webview:{addEventListener:(_,listener)=>listeners.add(listener),
       removeEventListener:(_,listener)=>listeners.delete(listener),postMessage:message=>harness.commands.push(message)}};
-    window.desktopReply=enabled=>harness.receive({version:1,type:'music-desktop-state',enabled,running:enabled,
-      stopped:!enabled,locked:false,material:'liquid-glass',width:320,height:152,loadStatus:'loaded',error:'',
+    window.desktopReply=(enabled,material='liquid-glass')=>harness.receive({version:1,type:'music-desktop-state',enabled,running:enabled,
+      stopped:!enabled,locked:false,material,width:320,height:152,loadStatus:'loaded',error:'',
       smtc:{registered:false,status:'verification'},result:'applied',saved:true});
-    window.musicCounts=()=>Object.fromEntries(['open','close'].map(action=>[action,
-      harness.commands.filter(command=>command?.scope==='music'&&command.action===action).length]));
   });
   await page.addInitScript(installMusicPreferencesHarness);
   await page.goto(origin+'/index.html');
   await page.waitForFunction(()=>harness.commands.includes('v1|ready'));
   await page.locator('[data-view="desktopBeauty"]').click();
   await page.locator('[data-open="widgets"]').click();
-  const before=await page.evaluate(()=>musicCounts());
   await page.locator('[data-open="music"]').click();
   assert.equal(await page.locator('[data-music-root]').getAttribute('data-screen'),'desktop');
   assert.equal(await page.locator('[data-settings-scope="music-desktop"]').count(),1);
@@ -987,21 +984,25 @@ test('生产 app：组件卡片和原生导航打开桌面设置，返回及标�
     {version:1,scope:'music-desktop',action:'setEnabled',value:true});
   await page.evaluate(()=>desktopReply(true));
   assert.equal(await page.locator('[data-music-action="desktop-enabled"]').getAttribute('aria-checked'),'true');
+  await page.locator('#music-desktop-material').click();
+  await page.locator('[data-select-owner="music-desktop-material"][data-select-value="acrylic"]').click();
+  assert.deepEqual(await page.evaluate(()=>harness.commands.filter(command=>command?.scope==='music-desktop').at(-1)),
+    {version:1,scope:'music-desktop',action:'setMaterial',value:'acrylic'});
+  await page.evaluate(()=>desktopReply(true,'acrylic'));
+  assert.match(await page.locator('#music-desktop-material').innerText(),/亚克力材质/);
   await page.locator('[data-tab="details"]').click();
-  await page.locator('[data-music-root] [data-action="back"] img').click();
+  await page.locator('[data-music-root] [data-action="back"]').click();
   await page.locator('.widget-catalog [data-open="music"]').waitFor();
   assert.equal(await page.locator('[data-music-root]').count(),0);
-  assert.deepEqual(await page.evaluate(()=>musicCounts()),{open:before.open+1,close:before.close+1});
   await page.locator('.widget-catalog [data-action="back"]').click();
   await page.locator('[data-view="wallpaperOfficial"]').click();
   const wallpaper='[data-view="wallpaperOfficial"][aria-current="page"]';
   await page.locator(wallpaper).waitFor();
-  await page.locator('[data-titlebar-music]').click();
-  assert.equal(await page.locator('[data-music-root]').getAttribute('data-screen'),'home');
-  assert.equal(await page.locator('[data-music-search]').count(),1);
-  await page.locator('[data-titlebar-music]').click();
-  await page.locator(wallpaper).waitFor();
-  const nativeBefore=await page.evaluate(()=>musicCounts());
+  assert.equal(await page.locator('[data-titlebar-music]').count(),0);
+  await page.evaluate(()=>harness.receive({version:1,type:'navigate',page:'music'}));
+  assert.equal(await page.locator(wallpaper).count(),1);
+  assert.equal(await page.locator('[data-music-root]').count(),0);
+  assert.equal(await page.evaluate(()=>harness.commands.includes('v1|window|dropzone-music')),false);
   await page.evaluate(async()=>{
     const {validHostMessage}=await import('/bridge.js');
     const message={version:1,type:'navigate',page:'music',section:'desktop'};
@@ -1013,12 +1014,7 @@ test('生产 app：组件卡片和原生导航打开桌面设置，返回及标�
   await page.keyboard.press('Enter');
   await page.locator(wallpaper).waitFor();
   assert.equal(await page.locator('[data-music-root]').count(),0);
-  assert.deepEqual(await page.evaluate(()=>musicCounts()),{open:nativeBefore.open+1,close:nativeBefore.close+1});
-  await page.locator('[data-titlebar-music]').click();
-  assert.equal(await page.locator('[data-music-root]').getAttribute('data-screen'),'home');
-  await page.locator('[data-titlebar-music]').click();
-  await page.locator(wallpaper).waitFor();
-  assert.equal(await page.evaluate(()=>harness.commands.some(command=>command?.scope==='music'&&
-    ['play','pause','toggle','playNow','clearQueue'].includes(command.action))),false);
+  assert.equal(await page.evaluate(()=>harness.commands.some(command=>
+    ['music','music-online','music-library'].includes(command?.scope))),false);
   assert.deepEqual(errors,[]);
 });

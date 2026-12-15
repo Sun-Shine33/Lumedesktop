@@ -2,14 +2,21 @@
 # Statements keep their original relative order; a library sits in the highest
 # layer any of its sources belong to.
 
+add_library(lume-wallpaper-static-image STATIC platform/windows/wallpaper/static_image.cpp)
+target_include_directories(lume-wallpaper-static-image PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(lume-wallpaper-static-image PUBLIC cxx_std_17)
+target_compile_definitions(lume-wallpaper-static-image PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(lume-wallpaper-static-image PRIVATE gdi32 windowscodecs ole32 uuid)
+lume_enable_native_warnings(lume-wallpaper-static-image)
+
 add_library(lume-platform-windows STATIC
   platform/windows/win32_window_backend.cpp
   platform/windows/d3d11_glass_backend.cpp
   platform/windows/webview2_runtime.cpp
+  platform/windows/display_monitors.cpp
   platform/windows/mpv_process_controller.cpp
   platform/windows/diagnostics/runtime_log.cpp
   platform/windows/wallpaper/media_server.cpp
-  platform/windows/wallpaper/static_image.cpp
   platform/windows/wallpaper/system_wallpaper.cpp
   platform/windows/native_home_window.cpp
   platform/windows/local_settings_file_store.cpp
@@ -18,7 +25,7 @@ add_library(lume-platform-windows STATIC
 target_include_directories(lume-platform-windows PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_features(lume-platform-windows PUBLIC cxx_std_17)
 target_compile_definitions(lume-platform-windows PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-platform-windows PRIVATE lume-core lume-widget-ui user32 gdi32 d3d11 dxgi dcomp uuid ws2_32 bcrypt dwmapi windowscodecs ole32 advapi32 dbghelp)
+target_link_libraries(lume-platform-windows PRIVATE lume-core lume-widget-ui lume-wallpaper-static-image user32 gdi32 d3d11 dxgi dcomp uuid ws2_32 bcrypt dwmapi windowscodecs ole32 advapi32 dbghelp)
 lume_enable_native_warnings(lume-platform-windows)
 
 # mpv C plugin: reads protected wallpapers over a named pipe (lume:// URLs).
@@ -97,6 +104,7 @@ target_link_libraries(lume-window-surface PRIVATE dwmapi comctl32 user32 gdi32)
 lume_enable_native_warnings(lume-window-surface)
 
 add_library(lume-widget-ui STATIC
+  platform/windows/material/acrylic_background.cpp
   platform/windows/widget_ui/widget_canvas.cpp
   platform/windows/widget_ui/icon_art.cpp
   platform/windows/widget_ui/direct_write_text.cpp
@@ -108,7 +116,7 @@ add_library(lume-widget-ui STATIC
 )
 target_include_directories(lume-widget-ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-widget-ui PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-widget-ui PRIVATE lume-window-surface gdiplus dwmapi user32 gdi32 comctl32 uxtheme d2d1 dwrite windowscodecs ole32 uuid imm32 msimg32 shell32)
+target_link_libraries(lume-widget-ui PRIVATE lume-window-surface lume-wallpaper-static-image gdiplus dwmapi user32 gdi32 comctl32 uxtheme d2d1 dwrite windowscodecs ole32 uuid imm32 msimg32 shell32)
 lume_enable_native_warnings(lume-widget-ui)
 
 add_library(lume-native-clock STATIC
@@ -123,6 +131,7 @@ lume_enable_native_warnings(lume-native-clock)
 find_program(LUME_POWERSHELL NAMES pwsh powershell REQUIRED)
 file(GLOB_RECURSE LUME_MATERIAL_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/platform/windows/material/*")
+list(FILTER LUME_MATERIAL_SOURCES EXCLUDE REGEX "/acrylic_background\\.(cpp|h)$")
 add_custom_command(OUTPUT "${CMAKE_BINARY_DIR}/LumeGlass.dll" "${CMAKE_BINARY_DIR}/LumeGlass.NOTICE"
   BYPRODUCTS "${CMAKE_BINARY_DIR}/material-shader-bytecode.h"
   COMMAND "${LUME_POWERSHELL}" -NoProfile -ExecutionPolicy Bypass -File
@@ -195,9 +204,10 @@ target_link_libraries(lume-performance-view PUBLIC lume-widget-window lume-perfo
 lume_enable_native_warnings(lume-performance-view)
 
 add_library(lume-organizer-view STATIC platform/windows/organizer/organizer_view.cpp platform/windows/organizer/organizer_motion.cpp platform/windows/organizer/organizer_text.cpp platform/windows/organizer/organizer_icons.cpp platform/windows/organizer/organizer_icon_client.cpp platform/windows/organizer/organizer_drop_target.cpp platform/windows/organizer/shell_drag.cpp)
+target_sources(lume-organizer-view PRIVATE platform/windows/organizer/desktop_application_open.cpp)
 target_include_directories(lume-organizer-view PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-organizer-view PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-organizer-view PUBLIC lume-widget-ui lume-core PRIVATE lume-platform-windows normaliz shell32 windowscodecs ole32 uuid)
+target_link_libraries(lume-organizer-view PUBLIC lume-widget-ui lume-core PRIVATE lume-platform-windows normaliz shell32 windowscodecs ole32 oleaut32 advapi32 uuid)
 lume_enable_native_warnings(lume-organizer-view)
 add_dependencies(lume-organizer-view LumeIconHost)
 

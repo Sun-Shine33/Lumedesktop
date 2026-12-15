@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {initialState, reduce} from '../state.js';
 import {createWallpaperScrollMemory} from '../wallpaper-navigation.js';
+import {enterMusic, leaveMusic} from '../music-navigation.js';
 
 for (const view of ['home','wallpaperOfficial','wallpaperLocal','wallpaperDetail','search']) {
   test(`music returns to ${view} without retaining playback data or duplicating history`,()=>{
@@ -13,11 +14,11 @@ for (const view of ['home','wallpaperOfficial','wallpaperLocal','wallpaperDetail
     memory.restore(root,state);grid.scrollTop=1250;memory.capture(root);
     let current=state;
     for(let i=0;i<20;i++) {
-      current=reduce(current,{type:'navigate',view:'music'});
+      current=enterMusic(current);
       assert.equal(current.view,'music');
-      assert.equal(reduce(current,{type:'navigate',view:'music'}),current,'reentry is idempotent');
+      assert.equal(enterMusic(current),current,'reentry is idempotent');
       assert.equal(current.wallpaper,state.wallpaper,'no copy of catalog or playback');
-      current=reduce(current,{type:'music-leave'});
+      current=leaveMusic(current);
       assert.equal(current.view,view);
       assert.deepEqual(current.history,state.history);
       assert.equal(current.wallpaperBrowse,state.wallpaperBrowse);
@@ -30,22 +31,17 @@ for (const view of ['home','wallpaperOfficial','wallpaperLocal','wallpaperDetail
   });
 }
 
-test('temporary settings preserve the panel anchor for back, native entry and titlebar exit',()=>{
-  const panel={...initialState(),view:'wallpaperLocal',history:['home']};
-  const music=reduce(panel,{type:'navigate',view:'music'});
-  const settings=reduce(music,{type:'navigate',view:'applicationSettings'});
-  assert.equal(reduce(settings,{type:'back'}).view,'music');
-  assert.equal(reduce(reduce(settings,{type:'navigate',view:'music'}),{type:'music-leave'}).view,panel.view);
-  assert.equal(reduce(settings,{type:'music-leave'}).view,'applicationSettings');
-  assert.equal(reduce(music,{type:'music-leave'}).view,panel.view);
+test('the archived player preserves a standalone panel anchor',()=>{
   const directSettings={...initialState(),view:'applicationSettings',history:['home','wallpaperLocal']};
-  assert.equal(reduce(reduce(directSettings,{type:'navigate',view:'music'}),{type:'music-leave'}).view,'wallpaperLocal');
+  assert.equal(leaveMusic(enterMusic(directSettings)).view,'wallpaperLocal');
+  assert.equal(leaveMusic({...initialState(),view:'music'}).view,'home');
 });
 
-test('direct music has a home fallback and navigation away cannot leave a stale music history',()=>{
-  assert.equal(reduce({...initialState(),view:'music'},{type:'music-leave'}).view,'home');
-  const music=reduce(initialState(),{type:'navigate',view:'music'});
-  const panel=reduce(music,{type:'navigate',view:'wallpaperLocal'});
-  assert.equal(panel.musicReturn,null);
-  assert.deepEqual(panel.history,['home']);
+test('production navigation rejects the player and opens only desktop music settings',()=>{
+  const widgets={...initialState(),view:'widgets',history:['home','desktopBeauty']};
+  assert.equal(reduce(widgets,{type:'navigate',view:'music'}),widgets);
+  const desktop=reduce(widgets,{type:'navigate',view:'musicDesktop'});
+  assert.equal(desktop.view,'musicDesktop');
+  assert.deepEqual(desktop.history,['home','desktopBeauty','widgets']);
+  assert.deepEqual(reduce(desktop,{type:'back'}),widgets);
 });

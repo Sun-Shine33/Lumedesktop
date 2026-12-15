@@ -16,8 +16,10 @@ using platform::windows::MusicDesktopControls;
 using platform::windows::WidgetAction;
 
 struct Message {
-    bool setEnabled = false;
+    enum class Action { Snapshot, Enabled, Material };
+    Action action = Action::Snapshot;
     bool value = false;
+    WidgetAction material = WidgetAction::Liquid;
 };
 
 std::optional<Message> Parse(const std::wstring& input) {
@@ -40,7 +42,13 @@ std::optional<Message> Parse(const std::wstring& input) {
         if (json["action"] == "snapshot" && json.size() == 3) return Message{};
         if (json["action"] == "setEnabled" && json.size() == 4 &&
             json.contains("value") && json["value"].is_boolean())
-            return Message{true, json["value"].get<bool>()};
+            return Message{Message::Action::Enabled, json["value"].get<bool>()};
+        if (json["action"] == "setMaterial" && json.size() == 4 && json.contains("value")) {
+            const auto& value = json["value"];
+            if (value == "liquid-glass") return Message{Message::Action::Material, false, WidgetAction::Liquid};
+            if (value == "frosted-glass") return Message{Message::Action::Material, false, WidgetAction::Frosted};
+            if (value == "acrylic") return Message{Message::Action::Material, false, WidgetAction::Acrylic};
+        }
     } catch (...) {}
     return {};
 }
@@ -77,6 +85,7 @@ struct MusicDesktopSession::Impl {
               Native(action, value);
               NotifyChanged();
           }, this->options.wake) {
+        if (this->options.glassScope) controls.SetGlassScope(this->options.glassScope);
         notifiedState = State();
     }
 
@@ -185,6 +194,7 @@ struct MusicDesktopSession::Impl {
         case WidgetAction::Lock:
         case WidgetAction::Liquid:
         case WidgetAction::Frosted:
+        case WidgetAction::Acrylic:
             // The controls already applied the native action. prefs stays the
             // last committed value until persistence succeeds, for rollback.
             Apply(value);
@@ -203,10 +213,11 @@ struct MusicDesktopSession::Impl {
     void SetMaterialSelectionHandler(NativeMaterialSelectionHandler handler) {
         materialSelection = std::move(handler);
         if (!materialSelection) { controls.SetMaterialSelectionHandler({}); return; }
-        controls.SetMaterialSelectionHandler([this](bool frosted, HWND source) {
+        controls.SetMaterialSelectionHandler([this](WidgetAction material, HWND source) {
             if (stopped || applying || !restored) return;
             const auto request = materialSelection;
-            if (request) request({NativeMaterialTarget::MusicDesktop, frosted, {}, source});
+            if (request) request({NativeMaterialTarget::MusicDesktop, material == WidgetAction::Frosted,
+                                  {}, source, material == WidgetAction::Acrylic});
         });
     }
 
@@ -215,7 +226,8 @@ struct MusicDesktopSession::Impl {
             !request.id.empty() || !request.source || !IsWindow(request.source) ||
             controls.Handle() != request.source || !controls.Visible()) return {};
         auto next = prefs;
-        next.frosted = request.frosted;
+        next.frosted = request.frosted && !request.acrylic;
+        next.acrylic = request.acrylic;
         const bool saved = Apply(next);
         return State(true, saved);
     }
@@ -230,7 +242,7 @@ struct MusicDesktopSession::Impl {
         const auto text = Json{
             {"version", 1}, {"type", "music-desktop-state"},
             {"enabled", prefs.enabled}, {"running", Running()}, {"stopped", stopped},
-            {"locked", prefs.locked}, {"material", prefs.frosted ? "frosted-glass" : "liquid-glass"},
+            {"locked", prefs.locked}, {"material", prefs.acrylic ? "acrylic" : prefs.frosted ? "frosted-glass" : "liquid-glass"},
             {"width", prefs.width}, {"height", prefs.height},
             {"loadStatus", restored ? LoadStatus(load) : "not-restored"},
             {"error", error.empty() && mediaFailed ? "smtc" : error},
@@ -245,14 +257,24 @@ struct MusicDesktopSession::Impl {
     std::optional<std::wstring> HandleMessage(const std::wstring& input) {
         const auto message = Parse(input);
         if (!message) return {};
-        if (!message->setEnabled) return State();
+        if (message->action == Message::Action::Snapshot) return State();
         if (stopped || applying) return {};
         if (!restored) {
             error = "not-restored";
             return State(true, false);
         }
         auto next = prefs;
-        next.enabled = message->value;
+        if (message->action == Message::Action::Enabled) next.enabled = message->value;
+        else {
+            const auto request = materialSelection;
+            if (request && controls.Visible()) {
+                request({NativeMaterialTarget::MusicDesktop, message->material == WidgetAction::Frosted,
+                         {}, controls.Handle(), message->material == WidgetAction::Acrylic});
+                return std::wstring{}; // The material dispatcher owns the reply.
+            }
+            next.frosted = message->material == WidgetAction::Frosted;
+            next.acrylic = message->material == WidgetAction::Acrylic;
+        }
         const bool saved = Apply(next);
         return State(true, saved);
     }

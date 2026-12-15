@@ -1,5 +1,6 @@
 #include "apps/shell/music_session.h"
 
+#include "platform/windows/diagnostics/runtime_log.h"
 #include "platform/windows/music_host_client.h"
 #include "platform/windows/music_local_files.h"
 #include "platform/windows/music_local_lyrics.h"
@@ -28,6 +29,23 @@ std::string_view TrackProvider(const music::Track& track) {
     const std::string_view id(track.id);
     const auto separator = id.find(':');
     return separator == id.npos ? std::string_view{} : id.substr(0, separator);
+}
+
+void LogAudioResolveFailure(std::string_view provider, std::string_view error) noexcept {
+    if (provider != "qq" && provider != "netease" && provider != "kugou" && provider != "qishui") return;
+    if (error == "cancelled") return;
+    // Only report fixed fields. Provider exceptions can contain account data or signed media URLs.
+    std::string_view code = "service";
+    for (const std::string_view known : {"network", "timeout", "service", "unavailable", "unsupported",
+             "invalid-response", "expired", "signed-out", "not-found", "not-playable", "protected-audio",
+             "preview-only", "rate-limited", "access-denied", "entitlement"}) {
+        if (error == known) { code = known; break; }
+    }
+    try {
+        std::string detail = "provider=";
+        detail.append(provider).append(" stage=resolve result=error code=").append(code);
+        platform::windows::diag::Log("music", detail);
+    } catch (...) {}
 }
 
 bool SourceCurrent(const std::function<bool()>& current) {
@@ -830,8 +848,11 @@ private:
         if (resolveFailure == "network") return "music-source-network";
         if (resolveFailure == "timeout") return "music-source-timeout";
         if (resolveFailure == "rate-limited") return "music-source-rate-limited";
+        if (resolveFailure == "not-playable") return "music-source-not-playable";
+        if (resolveFailure == "protected-audio") return "music-source-protected-audio";
         if (resolveFailure == "preview-only") return "music-source-preview-only";
         if (resolveFailure == "entitlement") return "music-source-entitlement";
+        if (resolveFailure == "unsupported") return "music-source-unsupported";
         if (resolveFailure == "service" || resolveFailure == "invalid-response") return "music-source-service";
         if (resolveFailure.rfind("netease-code-", 0) == 0) {
             auto code = std::string_view(resolveFailure).substr(13);
@@ -986,14 +1007,22 @@ private:
                 else if (target.quality == "standard" && options.resolveSource)
                     source.url = options.resolveSource(*target.current, cancelled);
             } catch (const std::exception& failure) {
+                if (!cancelled()) LogAudioResolveFailure(TrackProvider(*target.current), failure.what());
                 // Provider reasons are whitelisted words (expired, network...).
                 std::lock_guard lock(mutex);
                 resolveFailure = failure.what();
                 if (resolveFailure.size() > 32) resolveFailure.clear();
                 return {};
-            } catch (...) { return {}; }
-            if (cancelled() || (!(options.issuedSource && options.issuedSource(source.url)) && source.url.rfind("https://", 0) != 0 &&
-                !(TrackProvider(*target.current) == "kugou" && music::IsKugouHttpAudioUrl(source.url)))) return {};
+            } catch (...) {
+                if (!cancelled()) LogAudioResolveFailure(TrackProvider(*target.current), "service");
+                return {};
+            }
+            if (cancelled()) return {};
+            if (!(options.issuedSource && options.issuedSource(source.url)) && source.url.rfind("https://", 0) != 0 &&
+                !(TrackProvider(*target.current) == "kugou" && music::IsKugouHttpAudioUrl(source.url))) {
+                LogAudioResolveFailure(TrackProvider(*target.current), "unavailable");
+                return {};
+            }
         }
         if (source.url.empty() || source.url.size() > 4096 || source.url.rfind("online:", 0) == 0 ||
             source.url.find_first_of("\r\n") != std::string::npos || source.url.find('\0') != std::string::npos ||

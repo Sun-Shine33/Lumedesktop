@@ -32,6 +32,7 @@ bool helperUnavailable = false;
 bool realHelper = false;
 unsigned helperCreations = 0;
 std::function<void()> helperCreating;
+std::wstring shortcutScratch;
 thread_local int oleBalance = 0;
 std::map<HWND, IDropTarget*> registeredTargets;
 
@@ -95,6 +96,15 @@ HRESULT WINAPI TestCoCreateInstance(REFCLSID clsid, IUnknown* outer, DWORD conte
     ComPtr<Helper> helper(new Helper(helperTrace));
     return helper->QueryInterface(iid, out);
 }
+HRESULT WINAPI TestSHGetKnownFolderPath(REFKNOWNFOLDERID id, DWORD flags, HANDLE token, PWSTR* path) {
+    if (id != FOLDERID_LocalAppData || shortcutScratch.empty())
+        return ::SHGetKnownFolderPath(id, flags, token, path);
+    const auto bytes = (shortcutScratch.size() + 1) * sizeof(wchar_t);
+    *path = static_cast<PWSTR>(CoTaskMemAlloc(bytes));
+    if (!*path) return E_OUTOFMEMORY;
+    std::memcpy(*path, shortcutScratch.c_str(), bytes);
+    return S_OK;
+}
 }
 
 // 仅在测试翻译单元包装公开 Windows API；注册与撤销仍调用真实 OLE。
@@ -104,7 +114,9 @@ HRESULT WINAPI TestCoCreateInstance(REFCLSID clsid, IUnknown* outer, DWORD conte
 #define RegisterDragDrop TestRegisterDragDrop
 #define RevokeDragDrop TestRevokeDragDrop
 #define CoCreateInstance TestCoCreateInstance
+#define SHGetKnownFolderPath TestSHGetKnownFolderPath
 #include "platform/windows/organizer/organizer_drop_target.cpp"
+#undef SHGetKnownFolderPath
 #undef CoCreateInstance
 #undef RevokeDragDrop
 #undef RegisterDragDrop
@@ -232,19 +244,19 @@ struct Fixture {
     bool accept = true;
     OrganizerDropTarget adapter;
     ComPtr<IDropTarget> target;
-    Fixture() {
+    explicit Fixture(bool locations = false) {
         Check(adapter.Attach(window.handle, [this](const auto& event) { feedback.push_back(event); },
             [this](const auto& paths, POINT point) {
                 ++drops; dropped = paths; dropPoint = point; return accept;
-            }), "Attach hidden window");
+            }, locations), "Attach hidden window");
         target = Target(window.handle);
     }
     ~Fixture() { adapter.Detach(); }
-    DWORD Enter(Data& data, DWORD allowed = DROPEFFECT_LINK | DROPEFFECT_COPY | DROPEFFECT_MOVE) {
+    DWORD Enter(IDataObject& data, DWORD allowed = DROPEFFECT_LINK | DROPEFFECT_COPY | DROPEFFECT_MOVE) {
         Check(SUCCEEDED(target->DragEnter(&data, 0, window.Screen({23, 41}), &allowed)), "DragEnter HRESULT");
         return allowed;
     }
-    DWORD DropData(Data& data, DWORD allowed = DROPEFFECT_LINK | DROPEFFECT_COPY) {
+    DWORD DropData(IDataObject& data, DWORD allowed = DROPEFFECT_LINK | DROPEFFECT_COPY) {
         Check(SUCCEEDED(target->Drop(&data, 0, window.Screen({31, 47}), &allowed)), "Drop HRESULT");
         return allowed;
     }
@@ -252,7 +264,8 @@ struct Fixture {
 
 class ShellOnlyData final : public IDataObject {
 public:
-    explicit ShellOnlyData(IDataObject* source,IDataObject* afterFirst=nullptr):source_(source),afterFirst_(afterFirst){}
+    explicit ShellOnlyData(IDataObject* source,IDataObject* afterFirst=nullptr,IDataObject* hdrop=nullptr)
+      :source_(source),afterFirst_(afterFirst),hdrop_(hdrop){}
     ULONG refs=1;
     unsigned shellGets=0;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out)override{
@@ -262,9 +275,11 @@ public:
     }
     ULONG STDMETHODCALLTYPE AddRef()override{return ++refs;}
     ULONG STDMETHODCALLTYPE Release()override{return --refs;}
-    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* f)override{return f&&f->cfFormat==CF_HDROP?DV_E_FORMATETC:source_->QueryGetData(f);}
+    HRESULT STDMETHODCALLTYPE QueryGetData(FORMATETC* f)override{
+        return f&&f->cfFormat==CF_HDROP?(hdrop_?hdrop_->QueryGetData(f):DV_E_FORMATETC):source_->QueryGetData(f);
+    }
     HRESULT STDMETHODCALLTYPE GetData(FORMATETC* f,STGMEDIUM* m)override{
-        if(f&&f->cfFormat==CF_HDROP)return DV_E_FORMATETC;
+        if(f&&f->cfFormat==CF_HDROP)return hdrop_?hdrop_->GetData(f,m):DV_E_FORMATETC;
         if(f&&f->cfFormat==RegisterClipboardFormatW(CFSTR_SHELLIDLIST)&&++shellGets>1&&afterFirst_)
             return afterFirst_->GetData(f,m);
         return source_->GetData(f,m);
@@ -276,7 +291,7 @@ public:
     HRESULT STDMETHODCALLTYPE DAdvise(FORMATETC* f,DWORD flags,IAdviseSink* sink,DWORD* connection)override{return source_->DAdvise(f,flags,sink,connection);}
     HRESULT STDMETHODCALLTYPE DUnadvise(DWORD connection)override{return source_->DUnadvise(connection);}
     HRESULT STDMETHODCALLTYPE EnumDAdvise(IEnumSTATDATA** out)override{return source_->EnumDAdvise(out);}
-private:IDataObject* source_;IDataObject* afterFirst_;
+private:IDataObject* source_;IDataObject* afterFirst_;IDataObject* hdrop_;
 };
 
 void MixedDesktopSelection(){
@@ -284,7 +299,8 @@ void MixedDesktopSelection(){
     const auto directory=std::filesystem::temp_directory_path()/(L"lume-drop-selection-"+std::to_wstring(GetCurrentProcessId()));
     std::filesystem::create_directories(directory);
     struct Cleanup{std::filesystem::path directory;std::vector<PIDLIST_ABSOLUTE> ids;
-        ~Cleanup(){for(auto id:ids)CoTaskMemFree(id);std::error_code error;std::filesystem::remove_all(directory,error);}} cleanup{directory,{}};
+        ~Cleanup(){shortcutScratch.clear();for(auto id:ids)CoTaskMemFree(id);std::error_code error;std::filesystem::remove_all(directory,error);}} cleanup{directory,{}};
+    shortcutScratch=(directory/L"profile").wstring();
     PIDLIST_ABSOLUTE desktop=nullptr;
     Check(SUCCEEDED(SHGetSpecialFolderLocation(nullptr,CSIDL_DESKTOP,&desktop)),"create desktop namespace root");
     cleanup.ids.push_back(desktop);
@@ -326,12 +342,24 @@ void MixedDesktopSelection(){
               "Drop cannot swap an unchecked second Shell payload into the parser");
         Check(changing.refs==1,"snapshot parsing does not retain the changing external data object");
     }
-    // The Dock accepts shell locations as shortcuts that point at the location itself.
-    std::size_t withLocations=0;std::vector<std::string> locationPaths;
-    Check(lume::platform::windows::ReadPayload(&data,withLocations,&locationPaths,true)&&withLocations==25&&locationPaths.size()==25,
-          "shell locations are accepted when the target asks for them");
+    // Explorer can expose both formats, with CF_HDROP missing the virtual item.
+    Fixture places(true);
+    Data filesOnly({(directory/L"batch-0.txt").wstring()});
+    ShellOnlyData dual(native.get(),nullptr,&filesOnly);
+    Check(places.Enter(dual)==DROPEFFECT_LINK&&places.feedback.back().count==25&&places.feedback.back().hasShellLocations,
+           "both advertised formats preserve the virtual item and every file");
+    Check(!std::filesystem::exists(shortcutScratch),"drag hover must not write a shortcut");
+    Check(places.DropData(dual)==DROPEFFECT_LINK&&places.dropped.size()==25,
+           "drop imports the complete Shell selection");
+    auto locationPaths=places.dropped;
     const auto link=std::find_if(locationPaths.begin(),locationPaths.end(),[](const std::string& p){return p.size()>4&&p.substr(p.size()-4)==".lnk";});
-    Check(link!=locationPaths.end()&&std::filesystem::exists(std::filesystem::u8path(*link)),"recycle bin becomes a real shortcut file");
+    Check(link!=locationPaths.end()&&std::filesystem::exists(std::filesystem::u8path(*link))&&
+          lume::platform::windows::IsManagedShellLocationShortcut(*link),"recycle bin becomes a managed link");
+    Check(!lume::platform::windows::IsManagedShellLocationShortcut((directory/L"foo.lnk").u8string()),
+          "ordinary shortcuts do not count as system items");
+    filesOnly.getResult=DV_E_FORMATETC;
+    Check(places.Enter(dual)==DROPEFFECT_LINK&&places.DropData(dual)==DROPEFFECT_LINK&&places.dropped==locationPaths,
+          "unavailable HDROP does not block system items, and repeated drops reuse the same links");
     {   IShellLinkW* shell=nullptr;IPersistFile* file=nullptr;PIDLIST_ABSOLUTE target=nullptr;
         Check(SUCCEEDED(CoCreateInstance(CLSID_ShellLink,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&shell)))&&
               SUCCEEDED(shell->QueryInterface(IID_PPV_ARGS(&file)))&&SUCCEEDED(file->Load(std::filesystem::u8path(*link).c_str(),STGM_READ))&&

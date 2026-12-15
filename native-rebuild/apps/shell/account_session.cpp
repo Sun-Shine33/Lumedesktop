@@ -58,6 +58,17 @@ bool SameProfile(const Profile& left, const Profile& right) {
 bool Retryable(Error error) {
     return error == Error::Network || error == Error::Service || error == Error::InvalidResponse;
 }
+unsigned DevicePollSplay(const std::string& storageDirectory) {
+    // Spread the first background check across clients without waiting longer
+    // than 60 seconds after a verified login. This hash is local only.
+    std::uint32_t hash = 2166136261u;
+    for (const auto ch : storageDirectory) hash = (hash ^ static_cast<unsigned char>(ch)) * 16777619u;
+    wchar_t computer[MAX_COMPUTERNAME_LENGTH + 1]{};
+    DWORD length = MAX_COMPUTERNAME_LENGTH + 1;
+    if (GetComputerNameW(computer, &length))
+        for (DWORD i = 0; i < length; ++i) hash = (hash ^ static_cast<unsigned>(computer[i])) * 16777619u;
+    return hash % 6;
+}
 struct Worker {
     std::mutex mutex;
     std::condition_variable cv, finished;
@@ -141,6 +152,7 @@ struct AccountSession::Impl {
             if (!options.openBrowser) options.openBrowser = OpenBrowser;
             if (!options.chooseAvatarFile) options.chooseAvatarFile = native::ChooseAvatarFile;
             if (!options.ensureLoginProtocol) options.ensureLoginProtocol = [] { return native::EnsureLoginProtocol(); };
+            pollSplay = DevicePollSplay(options.storageDirectory);
         }
         instance = instance ? instance : GetModuleHandleW(nullptr);
         WNDCLASSW wc{}; wc.lpfnWndProc = Procedure; wc.hInstance = instance; wc.lpszClassName = WindowClass;
@@ -276,6 +288,7 @@ struct AccountSession::Impl {
         CancelSelected(); recordsPending = 0;
         transaction.Cancel();
         devicePending = false;
+        nextDeviceCheck = 0; deviceFailures = 0;
         if (!worker) return;
         std::lock_guard lock(worker->mutex);
         if (worker->running) worker->running->Cancel(forgetCredentials);
@@ -303,6 +316,20 @@ struct AccountSession::Impl {
         else if (!background) busy = true;
         worker->cv.notify_one();
         if (!background) Publish();
+    }
+    void StartRestore() {
+        restoreRetryAt = 0;
+        status = "restoring";
+        Task task; task.operation = Operation::Restore; Enqueue(std::move(task));
+    }
+    void ScheduleDeviceCheck(Error result, bool first = false) {
+        if (Retryable(result)) {
+            deviceFailures = std::min(deviceFailures + 1, 3u);
+            nextDeviceCheck = options.clock() + std::min(300u, 60u << deviceFailures);
+        } else {
+            deviceFailures = 0;
+            nextDeviceCheck = options.clock() + 60 - (first ? pollSplay : 0);
+        }
     }
     void Drain() {
         if (closed || !worker) return;
@@ -356,15 +383,17 @@ struct AccountSession::Impl {
             }
             if (result.operation == Operation::Device) {
                 devicePending = false;
-                lastDeviceCheck = options.clock();
                 if (!result.profile) {
                     // Device invalidation also invalidates any queued user operation.
                     CancelWork(); busy = false; profile.reset(); status = "signed-out";
                     error = result.error; Publish();
-                } else if (!busy) {
-                    const bool changed = error != result.error || !profile || !SameProfile(*profile, *result.profile);
-                    error = result.error; profile = std::move(result.profile); status = "signed-in";
-                    if (changed) Publish();
+                } else {
+                    ScheduleDeviceCheck(result.error);
+                    if (!busy) {
+                        const bool changed = error != result.error || !profile || !SameProfile(*profile, *result.profile);
+                        error = result.error; profile = std::move(result.profile); status = "signed-in";
+                        if (changed) Publish();
+                    }
                 }
                 // A queued user job owns busy and the next public completion.
                 continue;
@@ -376,16 +405,19 @@ struct AccountSession::Impl {
                 restoreRetryAt=0;restoreFailures=0;
                 continue;
             }
+            const bool hadProfile = profile.has_value();
             busy = false; error = result.error; profile = std::move(result.profile);
             if (result.operation == Operation::Restore && !profile && Retryable(error)) {
-                // A temporary startup outage must not turn retained credentials
-                // into a permanent guest session until the next process restart.
-                ++restoreFailures;
-                restoreRetryAt=options.clock()+(std::min)(300LL,5LL << (std::min)(restoreFailures-1,6u));
-            } else { restoreRetryAt=0;restoreFailures=0; }
-            if (result.operation == Operation::Logout) profile.reset();
-            status = profile ? "signed-in" : "signed-out";
-            lastDeviceCheck = options.clock();
+                restoreFailures = std::min(restoreFailures + 1, 7u);
+                restoreRetryAt = options.clock() + std::min(300LL,
+                    (5LL << (restoreFailures - 1)) + pollSplay);
+                status = "restoring";
+            } else {
+                restoreRetryAt = 0; restoreFailures = 0;
+                if (result.operation == Operation::Logout) profile.reset();
+                status = profile ? "signed-in" : "signed-out";
+                if (profile && error == Error::None) ScheduleDeviceCheck(error,!hadProfile);
+            }
             Publish();
         }
     }
@@ -395,9 +427,8 @@ struct AccountSession::Impl {
         if (transaction.active && options.clock() >= transaction.expires) {
             CancelWork(); busy = false; status = "signed-out"; profile.reset(); error = Error::CallbackExpired; Publish();
         } else if (restoreRetryAt && !busy && !profile && !transaction.active && options.clock() >= restoreRetryAt) {
-            restoreRetryAt=0;status="restoring";Task task;task.operation=Operation::Restore;Enqueue(std::move(task));
-        } else if (profile && !busy && !devicePending && options.clock() - lastDeviceCheck >= 60) {
-            lastDeviceCheck = options.clock();
+            StartRestore();
+        } else if (profile && !busy && !devicePending && nextDeviceCheck && options.clock() >= nextDeviceCheck) {
             Task task; task.operation = Operation::Device; Enqueue(std::move(task));
         }
     }
@@ -407,8 +438,7 @@ struct AccountSession::Impl {
         restored = true;
         if (disabled) return true;
         if (busy || transaction.active || profile) return true;
-        status = "restoring"; error = Error::None;
-        Task task; task.operation = Operation::Restore; Enqueue(std::move(task)); return true;
+        error = Error::None; StartRestore(); return true;
     }
     void Logout(Error completion = Error::LocalLogout) {
         CancelWork(); profile.reset(); status = "signed-out"; busy = false;
@@ -427,12 +457,16 @@ struct AccountSession::Impl {
         try {
             switch (command.action) {
             case ui::AccountAction::Snapshot: Publish(); break;
+            case ui::AccountAction::RetryRestore:
+                if (restoreRetryAt && status == "restoring" && !busy) StartRestore();
+                else Publish();
+                break;
             case ui::AccountAction::Logout: Logout(); break;
             case ui::AccountAction::CancelLogin:
                 if (status == "authorizing") Logout(Error::Cancelled);
                 break;
             case ui::AccountAction::Login:
-                if (busy || profile) break;
+                if (busy || profile || status == "restoring") break;
                 restoreRetryAt=0;restoreFailures=0;
                 if (disabled || !options.openBrowser) throw Failure(Error::Browser);
                 {
@@ -532,7 +566,8 @@ struct AccountSession::Impl {
     std::string engagementId, engagementAccount, engagementStatus = "idle", engagementError;
     std::optional<WallpaperEngagement> engagement;
     std::shared_ptr<Cancellation> selectedCancellation;
-    std::int64_t lastDeviceCheck = 0;
+    unsigned pollSplay = 0, deviceFailures = 0;
+    std::int64_t nextDeviceCheck = 0;
     std::int64_t restoreRetryAt = 0;
     unsigned restoreFailures = 0;
     std::string status = "signed-out";

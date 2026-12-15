@@ -16,7 +16,7 @@ public:
     virtual void Shutdown() = 0;
 };
 // Create asks for another calendar; the session answers it, not the controller.
-enum class ActionType { Enable, SelectTheme, Material, TextColor, HighlightColor, Lock, Bounds, Reset, BoardView, PanelColor, Create };
+enum class ActionType { Enable, SelectTheme, Material, TextColor, HighlightColor, Lock, Bounds, Reset, BoardView, PanelColor, Create, Size };
 struct Action {
     ActionType type;
     int value = 0;

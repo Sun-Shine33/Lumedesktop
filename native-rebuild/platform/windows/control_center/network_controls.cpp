@@ -8,6 +8,7 @@
 #include <winrt/Windows.Devices.Enumeration.h>
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <algorithm>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <set>
@@ -22,17 +23,21 @@ struct Wlan {
     HANDLE handle = nullptr;
     GUID interfaceId{};
     bool ok = false;
+    DWORD error = ERROR_SUCCESS;
     Wlan() {
         DWORD version = 0;
-        if (WlanOpenHandle(2, nullptr, &version, &handle) != ERROR_SUCCESS) { handle = nullptr; return; }
+        error = WlanOpenHandle(2, nullptr, &version, &handle);
+        if (error != ERROR_SUCCESS) { handle = nullptr; return; }
         PWLAN_INTERFACE_INFO_LIST list = nullptr;
-        if (WlanEnumInterfaces(handle, nullptr, &list) == ERROR_SUCCESS && list && list->dwNumberOfItems) {
+        error = WlanEnumInterfaces(handle, nullptr, &list);
+        if (error == ERROR_SUCCESS && list && list->dwNumberOfItems) {
             // Prefer the connected adapter, otherwise the first one.
             interfaceId = list->InterfaceInfo[0].InterfaceGuid;
             for (DWORD i = 0; i < list->dwNumberOfItems; ++i)
                 if (list->InterfaceInfo[i].isState == wlan_interface_state_connected) interfaceId = list->InterfaceInfo[i].InterfaceGuid;
             ok = true;
         }
+        if (!ok && error == ERROR_SUCCESS) error = ERROR_NOT_FOUND;
         if (list) WlanFreeMemory(list);
     }
     ~Wlan() { if (handle) WlanCloseHandle(handle, nullptr); }
@@ -57,11 +62,20 @@ struct Entry {
     DOT11_CIPHER_ALGORITHM cipher = DOT11_CIPHER_ALGO_NONE;
     std::wstring profile;
 };
-std::vector<Entry> Entries(const Wlan& wlan) {
+std::vector<Entry> Entries(const Wlan& wlan, DWORD* error = nullptr) {
     std::vector<Entry> out;
-    if (!HasExistingCapabilityAccess(L"wiFiControl")) return out;
+    if (!wlan.ok) {
+        if (error) *error = wlan.error;
+        return out;
+    }
+    if (!HasExistingCapabilityAccess(L"wiFiControl")) {
+        if (error) *error = ERROR_ACCESS_DENIED;
+        return out;
+    }
     PWLAN_AVAILABLE_NETWORK_LIST list = nullptr;
-    if (!wlan.ok || WlanGetAvailableNetworkList(wlan.handle, &wlan.interfaceId, 0, nullptr, &list) != ERROR_SUCCESS || !list) return out;
+    const auto status = WlanGetAvailableNetworkList(wlan.handle, &wlan.interfaceId, 0, nullptr, &list);
+    if (error) *error = status == ERROR_SUCCESS && !list ? ERROR_INVALID_DATA : status;
+    if (status != ERROR_SUCCESS || !list) return out;
     std::map<std::wstring, std::size_t> bySsid;
     for (DWORD i = 0; i < list->dwNumberOfItems; ++i) {
         const auto& item = list->Network[i];
@@ -117,10 +131,10 @@ std::wstring Hex(const DOT11_SSID& ssid) {
 }
 }  // namespace
 
-std::vector<Network> Networks() {
+std::vector<Network> Networks(DWORD* error) {
     Wlan wlan;
     std::vector<Network> out;
-    for (const auto& entry : Entries(wlan)) out.push_back(entry.network);
+    for (const auto& entry : Entries(wlan, error)) out.push_back(entry.network);
     return out;
 }
 void ScanNetworks() {
@@ -188,14 +202,43 @@ void ForgetCreatedProfile(const std::wstring& ssid) {
     Wlan wlan;
     if (wlan.ok) WlanDeleteProfile(wlan.handle, &wlan.interfaceId, ssid.c_str(), nullptr);
 }
-static std::vector<Device> EnumerateBluetooth(bool includeUnpaired) {
+static BluetoothDeviceList EnumerateBluetooth(bool includeUnpaired) {
     using namespace winrt::Windows::Devices;
-    std::vector<Device> out;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    BluetoothDeviceList result;
+    auto& out = result.devices;
     std::set<std::wstring> seen;
-    const auto add = [&](const winrt::hstring& selector, bool paired) {
+    using DeviceQuery = winrt::Windows::Foundation::IAsyncOperation<Enumeration::DeviceInformationCollection>;
+    struct Query { DeviceQuery operation; bool paired; };
+    std::vector<Query> queries;
+    const auto start = [&](auto selector, bool paired) {
         try {
-            const auto devices = Enumeration::DeviceInformation::FindAllAsync(selector, {L"System.Devices.Aep.IsConnected"},
-                                                                              Enumeration::DeviceInformationKind::AssociationEndpoint).get();
+            queries.push_back({Enumeration::DeviceInformation::FindAllAsync(selector(paired),
+                {L"System.Devices.Aep.IsConnected"}, Enumeration::DeviceInformationKind::AssociationEndpoint), paired});
+        } catch (...) { result.incomplete = true; }
+    };
+    start(&Bluetooth::BluetoothDevice::GetDeviceSelectorFromPairingState, true);
+    start(&Bluetooth::BluetoothLEDevice::GetDeviceSelectorFromPairingState, true);
+    if (includeUnpaired) {
+        start(&Bluetooth::BluetoothDevice::GetDeviceSelectorFromPairingState, false);
+        start(&Bluetooth::BluetoothLEDevice::GetDeviceSelectorFromPairingState, false);
+    }
+    // Each selector runs independently. A slow Classic query must not prevent
+    // us from showing completed LE results, or vice versa.
+    for (const auto& [operation, paired] : queries) {
+        try {
+            const auto remaining = std::max(std::chrono::milliseconds(0),
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()));
+            auto status = operation.Status();
+            if (status == winrt::Windows::Foundation::AsyncStatus::Started && remaining.count() > 0)
+                status = operation.wait_for(remaining);
+            if (status != winrt::Windows::Foundation::AsyncStatus::Completed) {
+                result.incomplete = true;
+                if (status == winrt::Windows::Foundation::AsyncStatus::Started) operation.Cancel();
+                continue;
+            }
+            const auto devices = operation.GetResults();
             for (const auto& device : devices) {
                 std::wstring name(device.Name());
                 if (name.empty() || (!paired && !device.Pairing().CanPair())) continue;
@@ -205,22 +248,16 @@ static std::vector<Device> EnumerateBluetooth(bool includeUnpaired) {
                     connected = winrt::unbox_value_or<bool>(value, false);
                 out.push_back({std::move(name), connected, std::wstring(device.Id()), paired});
             }
-        } catch (...) {}
-    };
-    add(Bluetooth::BluetoothDevice::GetDeviceSelectorFromPairingState(true), true);
-    add(Bluetooth::BluetoothLEDevice::GetDeviceSelectorFromPairingState(true), true);
-    if (includeUnpaired) {
-        add(Bluetooth::BluetoothDevice::GetDeviceSelectorFromPairingState(false), false);
-        add(Bluetooth::BluetoothLEDevice::GetDeviceSelectorFromPairingState(false), false);
+        } catch (...) { result.incomplete = true; }
     }
     std::stable_sort(out.begin(), out.end(), [](const Device& a, const Device& b) {
         return a.connected != b.connected ? a.connected : a.paired && !b.paired;
     });
     if (out.size() > 30) out.resize(30);
-    return out;
+    return result;
 }
-std::vector<Device> PairedDevices() { return EnumerateBluetooth(false); }
-std::vector<Device> BluetoothDevices() { return EnumerateBluetooth(true); }
+std::vector<Device> PairedDevices() { return EnumerateBluetooth(false).devices; }
+BluetoothDeviceList BluetoothDevices() { return EnumerateBluetooth(true); }
 bool PairDevice(const std::wstring& id) {
     using namespace winrt::Windows::Devices::Enumeration;
     try {

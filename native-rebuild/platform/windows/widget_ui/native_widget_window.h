@@ -7,7 +7,7 @@
 #include <optional>
 namespace lume::platform::windows {
 // Create: 新建 in the right-click menu asks for another widget of this kind.
-enum class WidgetAction { Close,Settings,Reset,Lock,Liquid,Frosted,Bounds,Refresh,Solid,Transparent,Create };
+enum class WidgetAction { Close,Settings,Reset,Lock,Liquid,Frosted,Bounds,Refresh,Solid,Transparent,Create,Acrylic };
 struct WidgetWindowPorts {
     std::function<void(WidgetCanvas&,float,float)> draw;
     std::function<void(WidgetAction,const widget::Preferences&)> action;

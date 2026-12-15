@@ -1,10 +1,12 @@
 import {escapeHTML as h} from './dom.js';
-import {settingsFrame,settingsSelect,syncSettingsSelect,settingsReset,settingsColor,syncSettingsColor} from './settings-frame.js';
+import {settingsFrame,settingsGroup,settingsSelect,syncSettingsSelect,settingsReset,settingsColor,syncSettingsColor} from './settings-frame.js';
+import {settingsWidgetSize,syncWidgetSize} from './settings-range.js';
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 const styles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')],['3',t('样式三','Style 3')]];
+const performanceDefaultWidth=style=>style==='2'||style==='3'?190:400;
 // 样式二 and 样式三 are drawn in one colour; 样式一 keeps its own palette.
 const colorRow=(p,disabled)=>`<div data-performance-color${p.style==='1'?' hidden':''}>${settingsColor('performance-color',t('组件颜色','Component color'),p.color,disabled)}</div>`;
 export function performanceStatus(state) {
@@ -30,10 +32,13 @@ export function performanceNotice(state,{previousStatus,hasInlineStatus=false}={
 export function performancePage(state,tab='settings') {
   const description=t('在桌面查看 CPU、GPU、内存与网络状态。','View CPU, GPU, memory and network status on your desktop.');
   const disabled=state.performanceStatus==='saving',p=state.performance;
+  const defaultWidth=performanceDefaultWidth(p.style||'1');
   const body=tab==='settings'?
-    `<div class="setting-row"><label for="performance-style">${t('性能样式','Style')}</label>${settingsSelect('performance-style',t('性能样式','Style'),p.style||'1',styles(),disabled)}</div>`+
-    colorRow(p,disabled)+
-    `<div class="setting-row"><label for="performance-material">${t('材质设置','Material')}</label>${settingsSelect('performance-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`+
+    settingsGroup(
+      `<div class="setting-row"><label for="performance-style">${t('性能样式','Style')}</label>${settingsSelect('performance-style',t('性能样式','Style'),p.style||'1',styles(),disabled)}</div>`+
+      `<div class="setting-row">${settingsWidgetSize('performance-size',p.width??defaultWidth,defaultWidth,disabled,'performance')}</div>`+
+      colorRow(p,disabled)+
+      `<div class="setting-row"><label for="performance-material">${t('材质设置','Material')}</label>${settingsSelect('performance-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,t('外观','Appearance'))+
     glassSettingsSection('performance')+
     `${settingsReset('performance-reset',disabled)}`:
     `<div class="settings-details"><h3>${t('功能说明','About this widget')}</h3><p>${h(description)}</p><p>${t('启用后每秒更新。组件可拖动、调整大小或锁定；关闭后停止采样。暂时无法获取的数据以 -- 显示。','Updates once per second while enabled. Drag, resize or lock the widget. Sampling stops when disabled. Unavailable readings are shown as --.')}</p></div>`;
@@ -49,6 +54,8 @@ export function syncPerformanceControls(root,state) {
   });
   syncSettingsSelect(root,'performance-material',state.performance.material,materials(),disabled);
   syncSettingsSelect(root,'performance-style',state.performance.style||'1',styles(),disabled);
+  const defaultWidth=performanceDefaultWidth(state.performance.style||'1');
+  syncWidgetSize(root,'performance-size',state.performance.width??defaultWidth,defaultWidth,disabled);
   const color=root.querySelector('[data-performance-color]');if(color)color.hidden=state.performance.style==='1';
   syncSettingsColor(root,'performance-color',state.performance.color,disabled);
   const reset=root.querySelector('[data-action="performance-reset"]');if(reset)reset.disabled=disabled;

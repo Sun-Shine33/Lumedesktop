@@ -1,4 +1,4 @@
-/* Lume control center (Dock): Wi-Fi, Bluetooth, hotspot, airplane, sound, brightness, tray. */
+/* Lume control center: Wi-Fi, Bluetooth, hotspot, airplane, sound and brightness. */
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; color-scheme: dark;
   font: 13px/1.35 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif; color: rgba(255,255,255,.94);
@@ -105,16 +105,10 @@ svg { width: 18px; height: 18px; flex: none; }
 .cc-menu button svg { width: 14px; height: 14px; visibility: hidden; }
 .cc-menu button[aria-checked="true"] svg { visibility: visible; }
 
-/* Tray */
-.cc-tray { width: 100%; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-radius: 14px; background: rgba(255,255,255,.06);
-  font-size: 12.5px; color: rgba(255,255,255,.85); transition: background .15s; }
-.cc-tray:hover { background: rgba(255,255,255,.11); }
-.cc-tray span { flex: 1; text-align: left; }
-.cc-tray svg:last-child { width: 14px; height: 14px; opacity: .6; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 /* Liquid glass is clear like the Dock's; dim the controls (not the glass) so text stays legible on bright wallpapers. */
 body[data-material="liquid"] .cc-tile:not(.is-on), body[data-material="liquid"] .cc-slider, body[data-material="liquid"] .cc-row, body[data-material="liquid"] .cc-picker > button,
-body[data-material="liquid"] .cc-tray, body[data-material="liquid"] .cc-chip { background: rgba(18,20,24,.34); }
+body[data-material="liquid"] .cc-chip { background: rgba(18,20,24,.34); }
 body[data-material="liquid"] { text-shadow: 0 1px 2px rgba(0,0,0,.35); }
 
 /* Wi-Fi and Bluetooth list pages */

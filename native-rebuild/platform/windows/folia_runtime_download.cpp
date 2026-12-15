@@ -8,6 +8,7 @@
 #include <condition_variable>
 #include <cwctype>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <vector>
@@ -146,15 +147,25 @@ Json Inventory(const fs::path& directory, const Descriptor& descriptor) {
         value["files"].size() > 0 && value["files"].size() <= 100000);
     return value;
 }
-bool Ready(const fs::path& directory, const Descriptor& descriptor) noexcept {
+bool Ready(const fs::path& directory, const Descriptor& descriptor, const Cancelled& cancelled = {}) noexcept {
     try {
         const auto inventory = Inventory(directory, descriptor);
-        for (const auto* required : {"LumeMusicProviderHost.exe", "main.cjs"}) {
+        // Keep the frequent availability check bounded. Extraction and packaging
+        // verify every file, while readiness hashes the small startup scripts.
+        for (const auto* required : {"LumeMusicProviderHost.exe", "main.cjs", "dist/providers.cjs",
+                                     "provider/facade.cjs", "vendor/folia/electron/qishui/session.cjs"}) {
             const auto entry = std::find_if(inventory["files"].begin(), inventory["files"].end(),
                 [&](const Json& item) { return item.is_object() && item.value("path", std::string{}) == required; });
             Require(entry != inventory["files"].end());
-            Handle file(Open(directory / fs::u8path(required)));
-            Require(Size(file.value) == entry->at("bytes").get<std::uint64_t>());
+            const auto filePath = directory / fs::u8path(required);
+            const auto bytes = entry->at("bytes").get<std::uint64_t>();
+            if (std::string_view(required) == "LumeMusicProviderHost.exe") {
+                Handle file(Open(filePath));
+                Require(Size(file.value) == bytes);
+            } else {
+                const auto hash = entry->at("sha256").get<std::string>();
+                Require(bytes <= 8 * 1024 * 1024 && Hex(hash) && FileHash(filePath, bytes, cancelled) == hash);
+            }
         }
         return true;
     } catch (...) { return false; }
@@ -164,6 +175,114 @@ fs::path Existing(const fs::path& executable, const fs::path& root, const Descri
     if (Ready(bundled, descriptor)) return bundled;
     const auto cached = root.parent_path() / L"music-runtime" / descriptor.id;
     return Ready(cached, descriptor) ? cached : fs::path{};
+}
+enum class CleanupDirectory { Opened, Missing, Unsafe };
+struct CleanupDirectoryGuard {
+    std::vector<std::unique_ptr<Handle>> handles;
+    CleanupDirectory Open(const fs::path& path) {
+        if (!path.is_absolute() || path.root_name().wstring().size() != 2) return CleanupDirectory::Unsafe;
+        auto current = path.root_path();
+        for (const auto& part : path.relative_path()) {
+            if (part == L"." || part == L"..") return CleanupDirectory::Unsafe;
+            current /= part;
+            auto handle = std::make_unique<Handle>(CreateFileW(Native(current).c_str(), FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+            if (handle->value == INVALID_HANDLE_VALUE) {
+                const auto error = GetLastError();
+                return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ?
+                    CleanupDirectory::Missing : CleanupDirectory::Unsafe;
+            }
+            BY_HANDLE_FILE_INFORMATION info{};
+            if (!GetFileInformationByHandle(handle->value, &info) ||
+                (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) !=
+                    FILE_ATTRIBUTE_DIRECTORY)
+                return CleanupDirectory::Unsafe;
+            // Hold each component without FILE_SHARE_DELETE so the checked
+            // parent path cannot be renamed during a file deletion.
+            handles.push_back(std::move(handle));
+        }
+        return CleanupDirectory::Opened;
+    }
+};
+bool RemoveCacheFile(const fs::path& file, std::string_view expectedHash, std::uint64_t expectedSize) {
+    CleanupDirectoryGuard path;
+    const auto parent = path.Open(file.parent_path());
+    if (parent != CleanupDirectory::Opened) return parent == CleanupDirectory::Missing;
+    Handle handle(CreateFileW(Native(file).c_str(), DELETE | GENERIC_READ, FILE_SHARE_READ, nullptr,
+        OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (handle.value == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle.value, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        return false;
+    const auto size = (static_cast<std::uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+    // Unknown and modified bytes are out of scope. Use the same handle for
+    // verification and deletion, without sharing permission to write or rename.
+    if (size != expectedSize) return true;
+    Hash hash;
+    std::array<char, 65536> bytes{};
+    DWORD count = 0;
+    do {
+        if (!ReadFile(handle.value, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr))
+            return false;
+        if (count) hash.Add(bytes.data(), count);
+    } while (count);
+    if (hash.Finish() != expectedHash) return true;
+    FILE_DISPOSITION_INFO disposition{TRUE};
+    return SetFileInformationByHandle(handle.value, FileDispositionInfo, &disposition, sizeof(disposition)) != FALSE;
+}
+bool RemoveCacheInventory(const fs::path& directory, const std::string& id) {
+    CleanupDirectoryGuard path;
+    if (path.Open(directory) != CleanupDirectory::Opened) return false;
+    Descriptor descriptor;
+    descriptor.id = id;
+    const auto inventory = Inventory(directory, descriptor);
+    if (inventory.value("schemaVersion", 0) != 2 || !inventory.contains("providers") ||
+        !inventory["providers"].is_array()) return false;
+    const auto& providers = inventory["providers"];
+    if (std::find(providers.begin(), providers.end(), "netease") == providers.end() ||
+        std::find(providers.begin(), providers.end(), "qq") == providers.end()) return false;
+
+    struct RuntimeFile {
+        fs::path path;
+        std::string sha256;
+        std::uint64_t bytes;
+    };
+    std::vector<RuntimeFile> files;
+    std::set<std::wstring> names;
+    std::set<fs::path> directories;
+    for (const auto& entry : inventory["files"]) {
+        const auto relative = Relative(entry.at("path").get<std::string>());
+        const auto hash = entry.at("sha256").get<std::string>();
+        if (!Hex(hash) || !entry.at("bytes").is_number_unsigned() ||
+            !names.insert(Key(relative)).second) return false;
+        const auto bytes = entry.at("bytes").get<std::uint64_t>();
+        if (bytes > MaxUnpacked) return false;
+        files.push_back({directory / relative, hash, bytes});
+        for (auto parent = relative.parent_path(); !parent.empty(); parent = parent.parent_path())
+            directories.insert(directory / parent);
+    }
+    if (!names.count(L"lumemusicproviderhost.exe") || !names.count(L"main.cjs") ||
+        !names.count(L"dist/providers.cjs") || names.count(L"runtime-inventory.json")) return false;
+    bool removed = true;
+    for (const auto& file : files)
+        if (!RemoveCacheFile(file.path, file.sha256, file.bytes)) removed = false;
+    if (!removed) return false;
+    const auto inventoryPath = directory / L"runtime-inventory.json";
+    const auto inventoryBytes = ReadSmall(inventoryPath, 8 * 1024 * 1024).size();
+    if (!RemoveCacheFile(inventoryPath, id, inventoryBytes)) return false;
+    // Reverse path order visits each child before its parent. Nonempty
+    // folders and any file absent from the inventory are left in place.
+    for (auto folder = directories.rbegin(); folder != directories.rend(); ++folder) {
+        CleanupDirectoryGuard parent;
+        if (parent.Open(folder->parent_path()) == CleanupDirectory::Opened && Directories(*folder, false))
+            RemoveDirectoryW(Native(*folder).c_str());
+    }
+    return true;
 }
 
 struct InternetHandle {
@@ -245,7 +364,9 @@ void Download(const Descriptor& descriptor, const Sink& sink, const Cancelled& c
     request.Await(WinHttpReceiveResponse(request.Get(), nullptr), WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE, cancelled, deadline);
     DWORD status = 0, size = sizeof(status);
     Require(WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-        WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) && status == 200, "network");
+        WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX), "network");
+    if (status == 404 || status == 410) Fail("runtime-archive-unavailable");
+    Require(status == 200, "network");
     DWORD length = 0; size = sizeof(length);
     if (WinHttpQueryHeaders(request.Get(), WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
         WINHTTP_HEADER_NAME_BY_INDEX, &length, &size, WINHTTP_NO_HEADER_INDEX)) Require(length == descriptor.size);
@@ -381,23 +502,15 @@ std::string Random() {
     for (const auto byte : bytes) { value += "0123456789abcdef"[byte >> 4]; value += "0123456789abcdef"[byte & 15]; }
     return value;
 }
-fs::path Ensure(const fs::path& executable, const fs::path& accounts, const Cancelled& cancelled,
-                const std::function<void(std::string_view)>& phase, const Transport& transport = {}) {
-    Check(cancelled); Require(!accounts.empty() && accounts.is_absolute(), "storage");
-    const auto descriptor = Describe(executable);
-    static std::timed_mutex downloads;
-    std::unique_lock lock(downloads, std::defer_lock);
-    while (!lock.try_lock_for(std::chrono::milliseconds(20))) Check(cancelled);
-    Check(cancelled);
-    const auto existing = Existing(executable, accounts, descriptor);
-    if (!existing.empty()) return existing;
-    const auto parent = accounts.parent_path() / L"music-runtime", ready = parent / descriptor.id;
+void Install(const fs::path& parent, const fs::path& ready, const Descriptor& descriptor, const Cancelled& cancelled,
+             const std::function<void(std::string_view)>& phase, const Transport& transport) {
     Require(Directories(parent, true), "storage");
     const auto work = parent / (descriptor.id + "." + Random() + ".tmp");
     Require(CreateDirectoryW(Native(work).c_str(), nullptr) != FALSE, "storage");
     struct Cleanup {
         fs::path path;
-        ~Cleanup() { std::error_code ignored; fs::remove_all(fs::path(Native(path)), ignored); }
+        bool preserve = false;
+        ~Cleanup() { if (!preserve) { std::error_code ignored; fs::remove_all(fs::path(Native(path)), ignored); } }
     } cleanup{work};
     const auto archive = work / L"runtime.zip", content = work / L"content";
     Require(Directories(content, true), "storage");
@@ -418,14 +531,108 @@ fs::path Ensure(const fs::path& executable, const fs::path& accounts, const Canc
     }
     if (phase) phase("extracting");
     Extract(archive, content, descriptor, cancelled); Check(cancelled);
-    if (!MoveFileExW(Native(content).c_str(), Native(ready).c_str(), MOVEFILE_WRITE_THROUGH))
-        Require(Ready(ready, descriptor), "storage");
+    if (MoveFileExW(Native(content).c_str(), Native(ready).c_str(), MOVEFILE_WRITE_THROUGH) || Ready(ready, descriptor)) return;
+    // A damaged cache can already occupy this ID. Keep it until the verified
+    // replacement has moved into place, and restore it if the move fails.
+    const auto previous = work / L"previous";
+    const auto attributes = GetFileAttributesW(Native(ready).c_str());
+    Require(attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+        MoveFileExW(Native(ready).c_str(), Native(previous).c_str(), MOVEFILE_WRITE_THROUGH), "storage");
+    if (MoveFileExW(Native(content).c_str(), Native(ready).c_str(), MOVEFILE_WRITE_THROUGH) || Ready(ready, descriptor)) return;
+    cleanup.preserve = !MoveFileExW(Native(previous).c_str(), Native(ready).c_str(), MOVEFILE_WRITE_THROUGH);
+    Fail("storage");
+}
+fs::path Ensure(const fs::path& executable, const fs::path& accounts, const Cancelled& cancelled,
+                const std::function<void(std::string_view)>& phase, const Transport& transport = {}) {
+    Check(cancelled); Require(!accounts.empty() && accounts.is_absolute(), "storage");
+    Descriptor descriptor;
+    try { descriptor = Describe(executable); }
+    catch (...) { Fail("runtime-integrity"); }
+    static std::timed_mutex downloads;
+    std::unique_lock lock(downloads, std::defer_lock);
+    while (!lock.try_lock_for(std::chrono::milliseconds(20))) Check(cancelled);
+    Check(cancelled);
+    const auto existing = Existing(executable, accounts, descriptor);
+    if (!existing.empty()) return existing;
+    const auto parent = accounts.parent_path() / L"music-runtime", ready = parent / descriptor.id;
+    const bool damaged = GetFileAttributesW(Native(executable / L"music-runtime").c_str()) != INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(Native(ready).c_str()) != INVALID_FILE_ATTRIBUTES;
+    try { Install(parent, ready, descriptor, cancelled, phase, transport); }
+    catch (const std::runtime_error& error) {
+        Check(cancelled);
+        if (damaged) Fail("runtime-integrity");
+        if (std::string_view(error.what()) == "invalid-response") Fail("runtime-archive");
+        throw;
+    }
     return ready;
 }
 }
 bool FoliaRuntimeAvailable(const fs::path& executable, const fs::path& accounts) noexcept {
     try { return !accounts.empty() && accounts.is_absolute() && !Existing(executable, accounts, Describe(executable)).empty(); }
     catch (...) { return false; }
+}
+void RemoveRetiredFoliaCache(const fs::path& dataRoot) noexcept {
+    try {
+        if (dataRoot.empty()) return;
+        const auto cache = dataRoot / L"music-runtime";
+        if (!Directories(cache, false)) return;
+        std::error_code error;
+        for (fs::directory_iterator item(fs::path(Native(cache)), error), end;
+             !error && item != end; item.increment(error)) {
+            const auto leaf = item->path().filename();
+            const auto id = leaf.u8string();
+            const auto directory = cache / leaf;
+            if (!Hex(id) || !Directories(directory, false)) continue;
+            try {
+                if (RemoveCacheInventory(directory, id)) {
+                    CleanupDirectoryGuard parent;
+                    if (parent.Open(cache) == CleanupDirectory::Opened && Directories(directory, false))
+                        RemoveDirectoryW(Native(directory).c_str());
+                }
+            }
+            catch (...) {} // Ignore unrecognized, damaged or in-use runtime copies.
+        }
+        if (!error && Directories(cache, false)) RemoveDirectoryW(Native(cache).c_str());
+    } catch (...) {}
+}
+void RemoveRetiredBundledFoliaRuntime(const fs::path& installRoot) noexcept {
+    try {
+        CleanupDirectoryGuard root;
+        if (root.Open(installRoot) != CleanupDirectory::Opened) return;
+        Handle shell(Open(installRoot / L"LumeShell.exe"));
+        if (shell.value == INVALID_HANDLE_VALUE) return;
+        const auto descriptor = Describe(installRoot);
+        // Elevated setup may only consume release inventories known to Lume.
+        // The per-user cache has separate cleanup under the desktop user's token.
+        constexpr std::string_view releasedRuntimeIds[]{
+            "af56c6dd35ffb959b6262b42f83ea0862a4cf82ee071779333d0b60a188d3b81",
+            "b6e51787a51748b4c4743a0d44774fa371c8af5506a2efcce75a04f169ee09ea",
+            "d7df54646b5235a44192d3b2f357b1a53c5bce52681809a044cd8fab580fbb4c",
+            "93bf424880f6bb238ee80abcabbe503996270002ba02cd96db305010f0cfffd4",
+            "edd7764ea574be51d41df704d19e85061eb83465023a963ffd89ec01eb16f9b3",
+            "ea8bd3bc7e59d4d588bcb889cb04927d3ad9e1881a115235a7d0b69e7c4fd1a0",
+            "fedc0a3ed1ac4f5c336ad37b32448707a1c4bce7f44ce7562fce19dff93a0e00",
+        };
+        if (std::find(std::begin(releasedRuntimeIds), std::end(releasedRuntimeIds), descriptor.id) ==
+            std::end(releasedRuntimeIds)) return;
+        const auto bundled = installRoot / L"music-runtime";
+        const auto attributes = GetFileAttributesW(Native(bundled).c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND) return;
+        } else {
+            if (!RemoveCacheInventory(bundled, descriptor.id)) return;
+            if (Directories(bundled, false)) RemoveDirectoryW(Native(bundled).c_str());
+        }
+        const auto host = installRoot / L"LumeMusicHost.exe";
+        // Main public 1.1.6 and the latest local testing 1.1.7.
+        RemoveCacheFile(host, "6b34e449c4a497ddf29b36b0405465176b41082e272cd5071d706cb3a8f5b6e8", 486792);
+        RemoveCacheFile(host, "86556d5eece3296532d897e5299f7d87c35c4e235de1ef8a31c1b8c58d4e6e8e", 476160);
+        const auto descriptorPath = installRoot / L"music-runtime.json";
+        const auto descriptorBytes = ReadSmall(descriptorPath, 16384);
+        Hash descriptorHash;
+        descriptorHash.Add(descriptorBytes.data(), descriptorBytes.size());
+        RemoveCacheFile(descriptorPath, descriptorHash.Finish(), descriptorBytes.size());
+    } catch (...) {}
 }
 fs::path EnsureFoliaRuntime(const fs::path& executable, const fs::path& accounts, const Cancelled& cancelled,
                            const std::function<void(std::string_view)>& phase) {

@@ -4,16 +4,18 @@ import { t } from "./localization.js";
 import {glassSettingsSection} from "./glass-settings.js";
 const styles=()=>[["welfare",t("样式一","Style 1")],["mond",t("样式二","Style 2")],["insideDream",t("样式三","Style 3")],["simple",t("样式四","Style 4")],["largeDate",t("样式五","Style 5")],["analogClassic",t("时钟·经典","Clock · Classic")],["digitalCard",t("时钟·数字","Clock · Digital")],["analogMinimal",t("时钟·简约","Clock · Minimal")],["analogSquare",t("时钟·方形","Clock · Square")],["cityCard",t("时钟·城市","Clock · City")]];
 const cards=["analogClassic","digitalCard","analogMinimal","analogSquare","cityCard"];
-const materials=()=>[["none",t("无材质","No material")],["liquid-glass",t("液态玻璃","Liquid glass")],["frosted-glass",t("磨砂玻璃","Frosted glass")]];
+const materials=()=>[["none",t("无材质","No material")],["liquid-glass",t("液态玻璃","Liquid glass")],["frosted-glass",t("磨砂玻璃","Frosted glass")],["acrylic",t("亚克力材质","Acrylic")]];
 const materialRow=state=>`<div class="setting-row"><label for="clock-material">${t("材质设置","Material")}</label>${settingsSelect("clock-material",t("材质设置","Material"),state.clock.material??"none",materials(),state.status==="saving")}</div>`;
 const clockColor=clock=>"#"+(clock.color??0xffffff).toString(16).padStart(6,"0");
 const positionText=clock=>`X ${clock.x??0} · Y ${clock.y??0}`;
+const cardSizeText=clock=>Number.isInteger(clock.width) && Number.isInteger(clock.height) ? `${clock.width} × ${clock.height}` : "";
 // What the right-click menu used to hold: the size, the place and the colour.
 function layoutRows(state) {
   const busy=state.status==="saving",clock=state.clock;
   const button=(action,label)=>`<button type="button" class="settings-reset-button clock-position-button" data-action="${action}" ${busy?"disabled":""}><span class="settings-reset-button__label">${label}</span></button>`;
   return settingsGroup(
-    `<div class="setting-row">${settingsRange("clock-scale",t("大小","Size"),clock.scale??100,50,300,"%",busy,"clock","scale")}</div>`+
+    `<div class="setting-row">${settingsRange("clock-scale",t("大小","Size"),clock.scale??100,40,300,"%",busy,"clock","scale")}</div>`+
+    `<div class="setting-row" data-clock-card-size${cards.includes(clock.style)?"":" hidden"}><div>${t("卡片尺寸","Card dimensions")}<p>${t("拖动桌面卡片的左右边调整宽度，上下边调整高度。","Drag the left or right edge to change the width, or the top or bottom edge to change the height.")}</p></div><output data-clock-card-dimensions>${cardSizeText(clock)}</output></div>`+
     `<div class="setting-row"><label>${t("位置","Position")}</label><div class="clock-position"><span class="clock-position__value" data-clock-position>${positionText(clock)}</span>${button("clock-position",t("输入坐标","Enter coordinates"))}${button("clock-center",t("居中","Center"))}${button("clock-centerHorizontal",t("水平居中","Center horizontally"))}</div></div>`+
     settingsColor("clock-color",t("组件颜色","Component color"),clockColor(clock),busy),t("大小与位置","Size and position"));
 }
@@ -22,7 +24,7 @@ function clockStatus(state) {
   return {loading:t("正在读取设置...","Loading settings..."),unavailable:t("桌面宿主未连接，设置未保存","Desktop host disconnected. Settings were not saved.")}[state.status] || "";
 }
 export function clockPage(state,tab="settings") {
-  const description=t("在桌面显示时间，提供五种样式和五种卡片时钟。样式一至样式五在 100% 大小时与天气等组件同为 400×190 的长条。样式四、样式五显示时、分、秒，默认白色，可通过组件颜色自行调整：样式四在时间上方显示日期和星期，样式五在大号时间下方显示日期。","Display the time on your desktop in five styles and four card clocks. At 100% size, styles 1–5 are the same 400×190 strip as the weather widget. Styles 4 and 5 include seconds and default to white, with a customizable Widget color: style 4 places the date and weekday above the time, style 5 places the date below a large time display.");
+  const description=t("在桌面显示时间，提供五种样式和五种卡片时钟。样式一至样式五在 100% 大小时与天气等组件同为 400×190 的长条。样式四、样式五显示时、分、秒，默认白色，可通过组件颜色自行调整：样式四在时间上方显示日期和星期，样式五在大号时间下方显示日期。","Display the time on your desktop in five styles and five card clocks. At 100% size, styles 1–5 are the same 400×190 strip as the weather widget. Styles 4 and 5 include seconds and default to white, with a customizable Widget color: style 4 places the date and weekday above the time, style 5 places the date below a large time display.");
   const body=tab === "settings" ? `<div class="setting-row"><label for="clock-style">${t("时间样式","Clock style")}</label>${settingsSelect("clock-style",t("时间样式","Clock style"),state.clock.style,styles(),state.status==="saving")}</div>${materialRow(state)}${layoutRows(state)}${glassSettingsSection("clock")}${settingsReset('reset',state.status==="saving",{currentStyle:true})}` : `<div class="settings-details"><h3>${t("功能说明","About this widget")}</h3><p>${description}</p><p>${t("组件可独立启用，桌面位置随拖拽保存。退出 Lume 时，组件会一同关闭。","Enable the widget independently. Its position is saved when dragged. The widget closes when you exit Lume.")}</p></div>`;
   return settingsFrame({title:t("时间","Clock"),description,tab,body,status:clockStatus(state),error:state.status==="error",scope:"clock"});
 }
@@ -71,7 +73,12 @@ export function syncClockControls(root, state) {
   syncSettingsSelect(root,"clock-style",state.clock.style,styles(),state.status === "saving");
   syncSettingsSelect(root,"clock-material",state.clock.material??"none",materials(),state.status === "saving");
   const busy = state.status === "saving";
-  syncSettingsRange(root,"clock-scale",state.clock.scale??100,50,300,"%",busy);
+  syncSettingsRange(root,"clock-scale",state.clock.scale??100,40,300,"%",busy);
+  const sizeRow=root.querySelector("[data-clock-card-size]");
+  if (sizeRow) {
+    sizeRow.hidden=!cards.includes(state.clock.style);
+    sizeRow.querySelector("output").textContent=cardSizeText(state.clock);
+  }
   const place = root.querySelector("[data-clock-position]"); if (place) place.textContent = positionText(state.clock);
   // Centring needs the clock on screen; the pickers only need the manager.
   for (const action of ["clock-position","clock-center","clock-centerHorizontal"]) {

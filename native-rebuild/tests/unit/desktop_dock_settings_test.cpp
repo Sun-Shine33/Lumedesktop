@@ -34,7 +34,7 @@ struct Probe {
     std::filesystem::path preferences;
     std::vector<std::string> pinned;
     unsigned phase=0,snapshots=0,savedOff=0,savedOn=0;
-    bool initialDefault=false,reopenedDisabled=false,summonOnly=false,summonFinished=false;
+    bool initialDefault=false,reopenedDisabled=false,summonOnly=false,summonFinished=false,acrylicOnly=false,acrylicSaved=false;
     bool enabled=false,showRunning=true,controlCenter=false;
     std::size_t visibleItems=0,pinnedCount=0;
     ULONGLONG deadline=0,closedAt=0;
@@ -47,7 +47,8 @@ struct Probe {
         controlCenter=state.value("systemTray",false);
         visibleItems=state.value("visibleItems",std::size_t{0});pinnedCount=state.value("pinned",std::size_t{0});
         ++snapshots;
-        if(summonOnly&&state.value("saved",false)&&state.value("summonMode",std::string{})=="edge"&&
+        if(acrylicOnly&&state.value("saved",false)&&state.value("material","")=="acrylic")acrylicSaved=true;
+        if(summonOnly&&state.value("saved",false)&&state.value("summonMode",std::string{})=="shortcut"&&
            !state.value("summonEnabled",true))summonFinished=true;
         if(phase==0&&!state.value("saved",false)&&showRunning)initialDefault=true;
         if(phase==2&&!state.value("saved",false)&&!showRunning)reopenedDisabled=true;
@@ -61,12 +62,12 @@ struct Probe {
         Check(stored.is_object()&&stored.contains("showRunning")&&stored.value("showRunning",!expected)==expected,
               "real WebView toggle writes the selected running-area value to disk");
         if(!stored.is_object())return;
-        Check(stored.value("animation",false) && !stored.value("animateClose",true) &&
-              stored.value("animationDuration",0)==580,"Dock animation settings survive reopening the native WebView");
-        Check(stored.value("runningPreview",false),"preview style survives hiding and reopening the running section");
+        Check(!stored.value("animation",true) && stored.value("animateClose",false) &&
+              stored.value("animationDuration",0)==400,"unmodified Dock animation settings survive reopening the native WebView");
+        Check(!stored.value("runningPreview",true),"unmodified preview style survives reopening the native WebView");
         Check(stored.value("enabled",false)&&stored.value("controlCenter",false)&&stored.value("lumeVisible",false)&&
               stored.value("pinned",std::vector<std::string>{})==pinned,
-              "running-area setting preserves enabled Dock, control center and fixed application order");
+              "running-area setting preserves enabled Dock preferences, control center and fixed application order");
     }
     void Tick(){
         if(GetTickCount64()>deadline){
@@ -74,12 +75,22 @@ struct Probe {
                 <<" savedOn="<<savedOn<<" manager="<<app->ManagerHandle()<<" showRunning="<<showRunning<<'\n';
             Check(false,"real Dock settings lifecycle finishes before deadline");app->Exit();return;
         }
+        if(acrylicOnly){
+            if(app->ManagerReady()&&acrylicSaved){
+                const auto stored=Read(preferences);
+                Check(stored.is_object()&&stored.value("acrylic",false)&&stored.value("pinned",std::vector<std::string>{})==pinned,
+                      "Dock Acrylic is saved without changing the existing pins");
+                phase=3;app->Exit();
+            }
+            return;
+        }
         if(summonOnly){
             if(app->ManagerReady()&&summonFinished){
                 const auto stored=Read(preferences);
                 Check(stored.is_object()&&!stored.value("summonEnabled",true)&&
-                    stored.value("summonMode",std::string{})=="edge"&&stored.value("summonShortcutCode",1)==0,
-                    "mode is persisted after hiding the controls and the shortcut is untouched");
+                    stored.value("summonMode",std::string{"shortcut"})=="shortcut"&&
+                    stored.value("summonShortcutCode",1)==0,
+                    "legacy edge mode is persisted as shortcut while preserving its shortcut value");
                 phase=3;app->Exit();
             }
             return;
@@ -88,9 +99,9 @@ struct Probe {
             Check(initialDefault,"legacy preferences reach WebView with running area enabled by default");
             Check(enabled&&!showRunning&&controlCenter&&pinnedCount==pinned.size(),
                   "real settings click updates native state while retaining fixed controls");
-            // Two pins, fixed Lume, launchpad, Start, control center and its separator;
-            // running apps, duplicate running Lume and their separator disappear.
-            Check(visibleItems==pinned.size()+5,"native Dock hides its running section and retains the control-center separator");
+            // Two pins, fixed Lume, launchpad, Start, Control Center, its
+            // separator and the separate notification-area icon remain.
+            Check(visibleItems==pinned.size()+6,"native Dock hides its running section and retains both fixed tray icons");
             dock=DockWindow();Check(dock&&IsWindow(dock),"Dock window remains alive with running area hidden");
             CheckStored(false);
             phase=1;app->CloseManager();closedAt=GetTickCount64();
@@ -101,7 +112,7 @@ struct Probe {
             Check(reopenedDisabled,"reopened real WebView receives the persisted disabled setting before the next click");
             Check(showRunning&&enabled&&controlCenter&&pinnedCount==pinned.size(),
                   "reopened settings switch restores the native running area");
-            Check(visibleItems>pinned.size()+5,"manager's running Lume entry returns when running area is enabled");
+            Check(visibleItems>pinned.size()+6,"manager's running Lume entry returns when running area is enabled");
             Check(DockWindow()==dock,"settings reopen and toggle reuse the same native Dock window");
             CheckStored(true);
             Check(!app->ClockRunning()&&!app->CalendarRunning(),"Dock settings do not enable unrelated widgets");
@@ -120,14 +131,16 @@ int main(int argc,char** argv){
         std::to_wstring(GetCurrentProcessId());
     std::filesystem::create_directories(root);
     Probe probe;probe.preferences=root/L"dock.json";
+    probe.acrylicOnly=argc==2&&std::strcmp(argv[1],"--acrylic-only")==0;
     probe.summonOnly=argc==2&&std::strcmp(argv[1],"--summon-only")==0;
     probe.pinned={"C:\\LumeDockSettingsFixture\\first.exe","C:\\LumeDockSettingsFixture\\second.exe"};
     dock::Preferences seed;seed.enabled=seed.transparent=true;seed.pinned=probe.pinned;
     seed.controlCenter=seed.lumeVisible=true;
-    if(probe.summonOnly)seed.summonShortcutCode=0;
+    if(probe.summonOnly){seed.summonEnabled=true;seed.summonMode=dock::SummonMode::Edge;seed.summonShortcutCode=0;}
     std::string encoded;
     Check(dock::Encode(seed,encoded),"encode isolated Dock preferences");
     auto legacy=nlohmann::json::parse(encoded);legacy.erase("showRunning");legacy.erase("runningPreview");
+    if(probe.summonOnly)legacy["summonMode"]="edge";
     {std::ofstream output(probe.preferences,std::ios::binary);output<<legacy.dump();}
     shell::DesktopApplicationOptions options;options.verification=true;
     options.clockPreferencesPath=(root/L"clock.json").u8string();
@@ -149,8 +162,21 @@ int main(int argc,char** argv){
     options.radialVisible=options.notesVisible=options.minimizeVisible=false;
     options.dock.preferencesPath=probe.preferences.u8string();
     options.onMessage=[&](const auto& text){probe.Message(text);};
-    options.readyScript=probe.summonOnly?LR"JS((()=>{
-      let stage=0;
+    options.readyScript=probe.acrylicOnly?LR"JS((()=>{
+      let clicked=false;
+      const timer=setInterval(()=>{
+        const section=document.querySelector('[data-settings-scope="dock"]');
+        const settings=section?.querySelector('[data-tab="settings"]');
+        if(settings&&settings.getAttribute('aria-selected')!=='true'){settings.click();return;}
+        const material=section?.querySelector('[data-dock-material="acrylic"]');
+        if(!clicked&&material&&!material.disabled&&material.getAttribute('aria-disabled')!=='true'){
+          clicked=true;
+          material.click();
+        }
+      },40);
+      window.addEventListener('beforeunload',()=>clearInterval(timer),{once:true});
+    })();)JS":probe.summonOnly?LR"JS((()=>{
+      let clicked=false;
       const act=()=>{
         const section=document.querySelector('[data-settings-scope="dock"]');
         if(!section)return;
@@ -160,27 +186,15 @@ int main(int argc,char** argv){
         const modes=section.querySelector('[data-dock-summon-mode-row]');
         const hint=section.querySelector('[data-dock-summon-edge-hint]');
         const shortcut=section.querySelector('.dock-summon-shortcut-row');
-        if(!modes||!hint||!shortcut||!summon||summon.disabled||summon.getAttribute('aria-disabled')==='true')return;
-        if(stage===0&&summon.getAttribute('aria-checked')==='false'&&modes.hidden&&hint.hidden&&shortcut.hidden){
-          stage=1;summon.click();return;
-        }
-        const edge=modes.querySelector('[data-dock-summon-mode="edge"]');
-        if(!edge||modes.hidden||edge.disabled||edge.getAttribute('aria-disabled')==='true')return;
-        if(stage===1){
-          const key=modes.querySelector('[data-dock-summon-mode="shortcut"]');
-          if(key?.getAttribute('aria-pressed')==='true'&&!shortcut.hidden&&hint.hidden){
-            stage=2;edge.click();
-          }
-          return;
-        }
-        if(stage===2&&edge.getAttribute('aria-pressed')==='true'&&!hint.hidden&&shortcut.hidden){
-          stage=3;summon.click();
+        if(modes||hint||!shortcut||!summon||summon.disabled||summon.getAttribute('aria-disabled')==='true')return;
+        if(!clicked&&summon.getAttribute('aria-checked')==='true'&&!shortcut.hidden){
+          clicked=true;summon.click();
         }
       };
       const timer=setInterval(act,40);
       window.addEventListener('beforeunload',()=>clearInterval(timer),{once:true});
     })();)JS":LR"JS((()=>{
-      let clicked=false,requestedPreview=false,requestedAnimation=false,requestedDuration=false,requestedClose=false;
+      let clicked=false;
       const act=()=>{
         if(clicked)return;
         const section=document.querySelector('[data-settings-scope="dock"]');
@@ -189,37 +203,12 @@ int main(int argc,char** argv){
         if(settings&&settings.getAttribute('aria-selected')!=='true'){settings.click();return;}
         const toggle=section.querySelector('[data-action="dock-show-running"]');
         if(!toggle||toggle.disabled||toggle.getAttribute('aria-disabled')==='true')return;
-        if(toggle.getAttribute('aria-checked')==='true'){
-          const motion=section.querySelector('[data-action="dock-animation"]');
-          if(motion.getAttribute('aria-checked')!=='true'){
-            if(!requestedAnimation){requestedAnimation=true;motion.click();}
-            return;
-          }
-          const duration=section.querySelector('#dock-animation-duration');
-          if(duration.dataset.confirmed!=='580'){
-            if(!requestedDuration){requestedDuration=true;duration.value=580;duration.dispatchEvent(new Event('change',{bubbles:true}));}
-            return;
-          }
-          const close=section.querySelector('[data-action="dock-animateClose"]');
-          if(close.getAttribute('aria-checked')!=='false'){
-            if(!requestedClose){requestedClose=true;close.click();}
-            return;
-          }
-          const preview=section.querySelector('[data-dock-running-preview="true"]');
-          if(!preview||preview.disabled||preview.getAttribute('aria-disabled')==='true')return;
-          if(preview.getAttribute('aria-pressed')!=='true'){
-            if(!requestedPreview){requestedPreview=true;preview.click();}
-            return;
-          }
-        }
         // First visit changes the native default true to false; the recreated
         // WebView must read persisted false and changes it back to true.
         clicked=true;toggle.click();
       };
-      const observer=new MutationObserver(act);
-      observer.observe(document.querySelector('#content'),{subtree:true,attributes:true,childList:true});
-      act();
-      window.addEventListener('beforeunload',()=>observer.disconnect(),{once:true});
+      const timer=setInterval(act,40);
+      window.addEventListener('beforeunload',()=>clearInterval(timer),{once:true});
     })();)JS";
     shell::DesktopApplication app(GetModuleHandleW(nullptr),std::move(options));
     probe.app=&app;probe.deadline=GetTickCount64()+35000;current=&probe;
@@ -227,8 +216,12 @@ int main(int argc,char** argv){
     const auto timer=SetTimer(nullptr,0,40,Tick);Check(timer!=0,"create Dock lifecycle driver");
     if(!timer)return 1;
     const auto result=app.Run();KillTimer(nullptr,timer);current=nullptr;
+    if(probe.acrylicOnly){
+        Check(result==0&&probe.phase==3&&probe.acrylicSaved,"Dock Acrylic selection crosses the real WebView bridge");
+        return passed?0:1;
+    }
     if(probe.summonOnly){
-        Check(result==0&&probe.phase==3&&probe.summonFinished,"summon mode and conditional controls round-trip through real WebView");
+        Check(result==0&&probe.phase==3&&probe.summonFinished,"legacy edge mode returns to the shortcut-only summon settings");
         Check(!DockWindow()&&!app.ManagerHandle(),"application exit releases Dock and manager windows");
         return passed?0:1;
     }

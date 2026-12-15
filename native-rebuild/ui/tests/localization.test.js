@@ -62,7 +62,7 @@ const chineseBaseline = {
   "home": "6cc6fe7f974db49b809b2d7fc26197a2c80e7900c7dee8ff1b729b49b2686488",
   "toolbar": "2ae4730a5623e7f3d7db37e22545c304a05fac90a86f0b0be652388a38f8f496",
   "catalog": "a1417cf25766cd2c5608f9a326fcd70b3abcbf80f0da24f7da83e13b015f42f5",
-  "widgets": "b8a04903586c0fe748635ae2eed9fa5607fc15fbf44614f2d8849483064b7049",
+  "widgets": "c08dcbb0766aca98303761b47222d5cbf4a4f272b5e502f5b6f0f0a171043ad9",
   "library": "370bde7cdf8853465370f4ab5d78059f7ecad158d78153d1fb28de9b7a2f2e42",
   "search": "0f499759efb157a665eb1b4da3e9b3c406dc713c017cd49411e53f85c19a74d6",
   "detail": "e7aa3f2e4af81c04d10a86c0f6465160b9ca2aca8ff37ed277f71aa4da91878b",
@@ -253,7 +253,8 @@ test("language round trips restore every captured page and leave user data untou
     assert.equal(render(), chinese, name);
   }
   setLanguage("en");
-  assert.doesNotMatch(weatherPage(state), /weather-city/);
+  assert.match(weatherPage(state), /<select id="weather-prefecture"/);
+  assert.match(weatherPage(state), /<span id="weather-city"><span>Shanghai<\/span><\/span>/);
   assert.deepEqual(weatherCities, cities);
   assert.deepEqual(state, before);
 });
@@ -613,7 +614,7 @@ test("running component DOM retains language through pending, error and confirme
           assert.equal(control.querySelector("span").textContent,
             selected.firstChild.textContent, `${scope}: trigger and menu keep the same language`);
         }
-        if (scope === "weather") assert.equal(root.querySelector("#weather-city"), null);
+        if (scope === "weather") assert.ok(root.querySelector("#weather-location-mode"));
         if (scope === "clock") assert.equal(root.querySelector("#clock-style span").textContent, english ? "Style 2" : "样式二");
         if (scope === "calendar") assert.equal(root.querySelector("#calendar-theme span").textContent, english ? "Spacious" : "舒展");
         if (scope === "minimize") assert.equal(root.querySelector("#minimize-engine span").textContent, english ? "Modern" : "现代样式");
@@ -647,7 +648,7 @@ test("real app language callbacks rerender every component and roll back failed 
   let revision = 1;
   const snapshot = (language = "zh-CN", error = "") => ({
     version: 1, type: "app-settings-state", revision: revision++, language,
-    balancedMode: true, autostart: false, busy: false, error,
+    performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'}, autostart: false, busy: false, error,
     update: { status: "idle", version: "", progress: 0 },
   });
   const receive = message => listeners.forEach(listener => listener({ data: message }));
@@ -752,7 +753,7 @@ async function withFeedbackApp(exercise, { startupFailure = false } = {}) {
   };
   const language = value => receive({
     version: 1, type: "app-settings-state", revision: revision++, language: value,
-    balancedMode: true, autostart: false, busy: false, error: "",
+    performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'}, autostart: false, busy: false, error: "",
     update: { status: "idle", version: "", progress: 0 },
   });
   dom.window.chrome = { webview: {
@@ -812,26 +813,18 @@ test("real app fixed feedback and unavailable module titles switch languages wit
     find('[data-view="desktopBeauty"]').click();
     find('[data-open="widgets"]').click();
     find('[data-open="music"]').click();
-    await import("../music-entry.js");
-    for(let index=0;index<8;index++)await Promise.resolve();
-    const beforeLanguage = commands.length;
     for (const value of ["zh-CN", "en", "zh-CN"]) {
       language(value);
       const english=value==="en";
-      assert.equal(find("[data-titlebar-music]").getAttribute("aria-label"),english?"Wallpaper":"壁纸");
-      find("[data-titlebar-music]").click();
-      assert.equal(document.querySelector(".MusicRoot"),null,"titlebar leaves the music surface");
-      assert.equal(find("[data-titlebar-music]").getAttribute("aria-label"),english?"Music":"音乐");
-      find("[data-titlebar-music]").click();
-      await import("../music-entry.js");
-      for(let index=0;index<8;index++)await Promise.resolve();
-      assert.ok(find(".MusicRoot"),"titlebar re-enters the music surface");
-      assert.equal(find("[data-titlebar-music]").getAttribute("aria-label"),english?"Wallpaper":"壁纸");
-      assert.doesNotMatch(find("#notice").textContent, /Music is not yet available|音乐暂未接入/);
+      assert.equal(document.querySelector("[data-titlebar-music]"),null);
+      assert.equal(find('[data-settings-scope="music-desktop"] .settings-component-title').textContent,
+        english?"Desktop music":"桌面音乐");
+      navigate("music");
+      assert.ok(find('[data-settings-scope="music-desktop"]'),"the legacy player route is ignored");
+      assert.equal(document.querySelector(".MusicRoot"),null);
     }
-    const lifecycle=commands.slice(beforeLanguage).filter(command=>command?.scope==="music").map(command=>command.action);
-    assert.equal(lifecycle.filter(action=>action==="open").length,3);
-    assert.equal(lifecycle.filter(action=>action==="close").length,3);
+    assert.ok(commands.some(command=>command?.scope==="music-desktop" && command.action==="snapshot"));
+    assert.ok(!commands.some(command=>["music","music-online","music-library"].includes(command?.scope)));
     navigate("clock");
     find('[data-action="back"]').click();
     const unknown = find('[data-open="music"]');

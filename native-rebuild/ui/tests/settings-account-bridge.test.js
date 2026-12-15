@@ -7,10 +7,30 @@ const account = (fields = {}) => ({
   version: 1, type: "account-state", revision: 1, status: "signed-out",
   busy: false, error: "", profile: null, ...fields,
 });
+const performanceSettings = {
+  fullscreenBehavior: "pause", focusBehavior: "ignore", batteryBehavior: "ignore",
+  powerSaverBehavior: "ignore", remoteDesktopBehavior: "pause", restartAfterLockScreen: false,
+  displayPausePolicy: "per-display", algorithm: "grid",
+};
 const settings = (fields = {}) => ({
   version: 1, type: "app-settings-state", revision: 1, language: "zh-CN",
-  balancedMode: true, autostart: false, busy: false, error: "",
+  performanceSettings, autostart: false, busy: false, error: "",
   update: { status: "idle", version: "", progress: 0 }, ...fields,
+});
+
+test('data directory changes keep the current path, optional pending path and separate error',()=>{
+  const paths={dataDirectory:'D:\\Lume\\Data',wallpaperDirectory:'E:\\Wallpapers'};
+  const pendingDataDirectory='F:\\'+'工作\\'.repeat(100)+'Lume';
+  assert.equal(validHostMessage(settings()),true);
+  assert.equal(validHostMessage(settings(paths)),true);
+  assert.equal(validHostMessage(settings({...paths,pendingDataDirectory})),true);
+  assert.equal(validHostMessage(settings({...paths,dataDirectoryError:'data-move'})),true);
+  assert.equal(validHostMessage(settings({...paths,dataDirectory:pendingDataDirectory,
+    pendingDataDirectory:'',dataDirectoryError:'',interfaceScale:75,uiTheme:'dark-violet',updateReminders:true})),true);
+  for(const fields of [{pendingDataDirectory:null},{pendingDataDirectory:'E:\\bad\npath'},
+    {dataDirectoryError:'<bad>'},{dataDirectoryError:true},{pendingDataDirectory:'x'.repeat(32768)}])
+    assert.equal(validHostMessage(settings({...paths,...fields})),false);
+  assert.equal(validHostMessage(settings({pendingDataDirectory})),false);
 });
 
 test('interface scale permits only 50-75 integer previews and saves, with legacy default compatibility',()=>{
@@ -40,7 +60,7 @@ test("account bridge permits only bounded profile commands, never tokens or URLs
   const sent = [];
   const bridge = createBridge({ postMessage: (message) => sent.push(message) });
   assert.equal(typeof bridge.account, "function");
-  for (const action of ["snapshot", "login", "cancelLogin", "logout", "refresh", "chooseAvatar"])
+  for (const action of ["snapshot", "retryRestore", "login", "cancelLogin", "logout", "refresh", "chooseAvatar"])
     assert.equal(bridge.account(action), true);
   assert.equal(bridge.account("updateName", { value: "Lume user" }), true);
   assert.equal(bridge.account("updateName", { value: "\u6c88\u57ce\ud83c\udf1f" }), true);
@@ -49,9 +69,11 @@ test("account bridge permits only bounded profile commands, never tokens or URLs
   for (const fields of [{ value: "ab", token: "secret" }, { path: "C:\\avatar.png" },
     { redirectUri: "https://example.com" }, { accessToken: "secret" }])
     assert.equal(bridge.account("login", fields), false);
+  assert.equal(bridge.account("retryRestore", { account: "other" }), false);
   assert.equal(bridge.account("open", { url: "https://example.com" }), false);
   assert.deepEqual(sent[0], { version: 1, scope: "account", action: "snapshot" });
-  assert.equal(sent.length, 8);
+  assert.deepEqual(sent[1], { version: 1, scope: "account", action: "retryRestore" });
+  assert.equal(sent.length, 9);
 });
 
 test("application settings bridge validates exact types and rejects arbitrary update locations", () => {
@@ -61,13 +83,15 @@ test("application settings bridge validates exact types and rejects arbitrary up
   for (const action of ["snapshot", "checkUpdate", "downloadUpdate", "installUpdate"])
     assert.equal(bridge.applicationSettings(action), true);
   assert.equal(bridge.applicationSettings("language", { value: "en" }), true);
-  assert.equal(bridge.applicationSettings("balancedMode", { value: false }), true);
+  assert.equal(bridge.applicationSettings("performanceSettings", { value: performanceSettings }), true);
   assert.equal(bridge.applicationSettings("autostart", { value: true }), true);
   assert.equal(bridge.applicationSettings("updateReminders", { value: true }), true);
   assert.equal(bridge.applicationSettings("updateReminders", { value: false }), true);
   assert.equal(bridge.applicationSettings("updateReminders", { value: 1 }), false);
   assert.equal(bridge.applicationSettings("language", { value: "en-US" }), false);
-  assert.equal(bridge.applicationSettings("balancedMode", { value: "true" }), false);
+  assert.equal(bridge.applicationSettings("performanceSettings", {
+    value: { ...performanceSettings, fullscreenBehavior: "true" },
+  }), false);
   assert.equal(bridge.applicationSettings("autostart", { value: 1 }), false);
   assert.equal(bridge.applicationSettings("installUpdate", { path: "C:\\anything.exe" }), false);
   assert.equal(bridge.applicationSettings("checkUpdate", { url: "https://example.com" }), false);
@@ -119,7 +143,8 @@ test("public account snapshots reject secrets, invalid avatar schemes, and malfo
 test("application snapshots require complete confirmed fields and finite progress", () => {
   assert.equal(validHostMessage(settings()), true);
   assert.equal(validHostMessage(settings({ language: "en", busy: true })), true);
-  for (const fields of [{ language: "de" }, { balancedMode: "true" }, { autostart: null },
+  for (const fields of [{ language: "de" },
+    { performanceSettings: { ...performanceSettings, algorithm: "unknown" } }, { autostart: null },
     { revision: NaN }, { revision: Number.MAX_SAFE_INTEGER + 1 }, { arbitrary: true }])
     assert.equal(validHostMessage(settings(fields)), false);
   for (const update of [{ status: "idle", version: "", progress: -1 },

@@ -3,7 +3,7 @@ import {settingsFrame,settingsSelect,syncSettingsSelect,syncSettingsControlBusy,
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 const busy=state=>['loading','saving'].includes(state.radialStatus);
 const screenshotSlot=6;
 
@@ -23,7 +23,7 @@ export function validRadialState(message) {
     keys.every(key=>Object.hasOwn(message,key))&&Object.keys(message).every(key=>keys.includes(key))&&
     message.version===1&&message.type==='radial-state'&&
     ['enabled','running','visible','saved'].every(key=>typeof message[key]==='boolean')&&
-    ['liquid-glass','frosted-glass','none'].includes(message.material)&&validRadialShortcut(message.shortcutCode)&&
+    ['liquid-glass','frosted-glass','acrylic','none'].includes(message.material)&&validRadialShortcut(message.shortcutCode)&&
     ['inactive','native-ready','native-starting','transparent-fallback'].includes(message.materialStatus)&&
     ['fresh','loaded','recovered','failed'].includes(message.loadStatus)&&
     ['','runtime','save','rollback'].includes(message.error)&&['snapshot','applied'].includes(message.result)&&

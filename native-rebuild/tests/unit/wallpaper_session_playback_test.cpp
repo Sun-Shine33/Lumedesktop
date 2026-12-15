@@ -484,6 +484,130 @@ void CoverageResumeStability(const fs::path& executable,const fs::path& video,co
     Expect(Wait([&]{return EmbeddedPlayers(parent).empty()&&OwnedProcesses().empty();},5000),
         "seamless coverage fixture releases its complete owned process tree");
 }
+void DualDisplayResumeRecovery(const fs::path& executable,const fs::path& video,const fs::path& root,
+                               std::uint64_t healthyDisplay,std::uint64_t failingDisplay,HWND parent) {
+    lume::wallpaper::Library library(root.u8string());
+    if(!library.Load().ok){Expect(false,"load isolated dual-display library");return;}
+    const auto healthyMedia=library.ImportLocal(video.u8string());
+    const auto failingMedia=library.ImportLocal(video.u8string());
+    if(!healthyMedia.ok||!failingMedia.ok||healthyMedia.path==failingMedia.path){
+        Expect(false,"import separate owned video files for each display");return;
+    }
+    lume::platform::windows::LocalSettingsFileStore files;
+    lume::wallpaper::PlaybackPreferencesStore store(files);
+    lume::wallpaper::PlaybackPreferences preferences;
+    preferences.displays={{healthyDisplay,healthyMedia.id,false,0,true},
+                          {failingDisplay,failingMedia.id,false,0,true}};
+    if(!store.Save((root/L"preferences.json").u8string(),preferences)){
+        Expect(false,"save both isolated display preferences");return;
+    }
+
+    std::atomic<std::uint64_t> foregroundApplicationDisplay{0};
+    lume::shell::WallpaperSessionOptions options;
+    options.root=root.u8string();options.executable=executable.wstring();
+    options.verification=true;options.verificationParent=parent;options.balancedMode=true;
+    options.verificationForegroundApplicationOnDisplay=[&](std::uint64_t display){
+        return foregroundApplicationDisplay.load()!=0&&foregroundApplicationDisplay.load()==display;
+    };
+    options.verificationRecoveryMilliseconds=3000;
+    Session session(GetModuleHandleW(nullptr),options,[](const auto&){});
+    const bool started=session.Restore()&&Wait([&]{
+        return HasScreenState(session,healthyDisplay,"playing")&&
+            HasScreenState(session,failingDisplay,"playing")&&EmbeddedPlayers(parent).size()==2;
+    },30000);
+    const auto hidden=SessionWindow();
+    Expect(started&&hidden,"both displays start their own video in a single wallpaper session");
+    if(!started||!hidden)return;
+
+    auto playersBefore=EmbeddedPlayers(parent);std::sort(playersBefore.begin(),playersBefore.end());
+    foregroundApplicationDisplay=healthyDisplay;
+    SendMessageW(hidden,WM_POWERBROADCAST,PBT_APMPOWERSTATUSCHANGE,0);
+    const bool locallyPaused=Wait([&]{
+        const auto a=Screen(session,healthyDisplay),b=Screen(session,failingDisplay);
+        auto current=EmbeddedPlayers(parent);std::sort(current.begin(),current.end());
+        return a.is_object()&&a.value("autoPaused",false)&&b.is_object()&&!b.value("autoPaused",true)&&
+            HasScreenState(session,failingDisplay,"playing")&&current==playersBefore;
+    },8000);
+    Expect(locallyPaused,"a foreground application pauses only wallpaper on its own display and keeps both player instances");
+    if(!locallyPaused)return;
+
+    foregroundApplicationDisplay=0;
+    SendMessageW(hidden,WM_POWERBROADCAST,PBT_APMPOWERSTATUSCHANGE,0);
+    const bool resumed=Wait([&]{
+        auto current=EmbeddedPlayers(parent);std::sort(current.begin(),current.end());
+        const auto a=Screen(session,healthyDisplay),b=Screen(session,failingDisplay);
+        return a.is_object()&&!a.value("autoPaused",true)&&b.is_object()&&!b.value("autoPaused",true)&&
+            HasScreenState(session,healthyDisplay,"playing")&&
+            HasScreenState(session,failingDisplay,"playing")&&current==playersBefore;
+    },8000);
+    Expect(resumed,"resuming one display keeps both existing wallpaper players attached and playing");
+    if(!resumed)return;
+
+    foregroundApplicationDisplay=healthyDisplay;
+    session.SetGameIdle(true);
+    const bool gameParked=Wait([&]{
+        const auto a=Screen(session,healthyDisplay),b=Screen(session,failingDisplay);
+        return a.is_object()&&a.value("autoPaused",false)&&b.is_object()&&b.value("autoPaused",false)&&
+            EmbeddedPlayers(parent).empty()&&OwnedProcesses().empty();
+    },8000);
+    Expect(gameParked,"the balanced game policy releases both decoders even when the game is the foreground application");
+    if(!gameParked)return;
+
+    const auto media=fs::u8path(failingMedia.path);
+    const auto held=root/L"withheld-video.fixture";
+    std::error_code ec;
+    fs::rename(media,held,ec);
+    Expect(!ec,"temporarily withhold only the second display's imported video");
+    if(ec)return;
+    session.SetGameIdle(false);
+    foregroundApplicationDisplay=0;
+
+    const auto timelineAdvances=[](Probe& probe,const std::string& expectedMedia) {
+        const auto path=probe.Property("path");
+        const auto frame=probe.Property("video-frame-info");
+        if(!path.is_string()||fs::u8path(path.get<std::string>()).filename()!=fs::u8path(expectedMedia).filename()||
+            !frame.is_object()||frame.empty()||probe.Property("pause")!=Json(false))return false;
+        const auto before=probe.Property("time-pos");
+        Pump(230);
+        const auto after=probe.Property("time-pos");
+        return before.is_number()&&after.is_number()&&std::abs(after.get<double>()-before.get<double>())>.02;
+    };
+    Probe healthyProbe;
+    const bool unaffected=Wait([&]{
+        const auto screen=Screen(session,failingDisplay);
+        return screen.is_object()&&screen.value("state",std::string{})=="failed"&&
+            screen.value("error",std::string{})=="WALLPAPER_FILE_MISSING"&&
+            HasScreenState(session,healthyDisplay,"playing")&&healthyProbe.Follow(parent)&&
+            timelineAdvances(healthyProbe,healthyMedia.path);
+    },15000);
+    Expect(unaffected,"a resumed display keeps advancing while the other reports a startup failure");
+    const auto healthyPid=healthyProbe.connectedPid;
+    evidence["failed-return"]={{"displays",State(session).value("displays",Json::array())},{"healthy-pid",healthyPid}};
+
+    fs::rename(held,media,ec);
+    Expect(!ec,"restore the second display's local media without a Lume command");
+    Probe recoveredProbe;
+    if(!ec&&unaffected) {
+        const bool recovered=Wait([&]{
+            if(!HasScreenState(session,failingDisplay,"playing"))return false;
+            const auto players=EmbeddedPlayers(parent);
+            if(players.size()!=2)return false;
+            const auto replacement=players.front()==healthyPid?players.back():players.front();
+            if(recoveredProbe.connectedPid!=replacement&&!recoveredProbe.Open(replacement))return false;
+            return timelineAdvances(recoveredProbe,failingMedia.path);
+        },15000);
+        Expect(recovered,"second display retries in the background and advances its own video timeline");
+        const auto players=EmbeddedPlayers(parent);
+        Expect(std::find(players.begin(),players.end(),healthyPid)!=players.end()&&
+            HasScreenState(session,healthyDisplay,"playing")&&timelineAdvances(healthyProbe,healthyMedia.path),
+            "healthy display retains the same playing PID through the other display's retry");
+    }
+    evidence["after-retry"]={{"displays",State(session).value("displays",Json::array())},
+        {"healthy-pid",healthyPid},{"recovered-pid",recoveredProbe.connectedPid},{"embedded-pids",EmbeddedPlayers(parent)}};
+    recoveredProbe.Close();healthyProbe.Close();session.Shutdown();
+    Expect(Wait([&]{return EmbeddedPlayers(parent).empty()&&OwnedProcesses().empty();},5000),
+        "dual-display fixture releases its owned players and windows");
+}
 void EarlyResumeRecovery(const fs::path& executable,const fs::path& video,const fs::path& output,
                          std::uint64_t display,HWND parent) {
     // A newly started player is not proof that its GPU resources survived a
@@ -617,10 +741,18 @@ void ResumeRecovery(const fs::path& executable,const fs::path& video,const fs::p
     Expect(Wait([&]{return HasScreenState(session,display,"playing")&&probe.Follow(parent)&&probe.Property("pause")==Json(false);}),"returning to desktop clears automatic pause and resumes mpv");
     Pump(3200);const auto beforeShortLock=EmbeddedPlayers(parent);
     SendMessageW(hidden,WM_WTSSESSION_CHANGE,WTS_SESSION_LOCK,0);
-    Expect(Wait([&]{return Screen(session,display).value("autoPaused",false);}),"short lock records automatic pause before parking deadline");
+    Expect(Wait([&]{return Screen(session,display).value("autoPaused",false)&&probe.Property("pause")==Json(true);}),"lock pauses the current player");
     SendMessageW(hidden,WM_WTSSESSION_CHANGE,WTS_SESSION_UNLOCK,0);
-    Expect(Wait([&]{return EmbeddedPlayers(parent)!=beforeShortLock&&HasScreenState(session,display,"playing")&&probe.Follow(parent);}),
-        "short unlock rebuilds stale GPU resources even before the parking deadline");
+    Expect(Wait([&]{return EmbeddedPlayers(parent)==beforeShortLock&&HasScreenState(session,display,"paused")&&probe.Follow(parent);}),
+        "unlock leaves the existing player paused when restart after lock is disabled");
+    Send(session,Action::Resume,display);
+    Expect(Wait([&]{return HasScreenState(session,display,"playing")&&probe.Property("pause")==Json(false);}),
+        "explicit resume clears the post-lock pause");
+    auto restartSettings=options.performanceSettings;
+    restartSettings.restartAfterLockScreen=true;
+    auto settingsChange=std::async(std::launch::async,[&]{return session.SetPerformanceSettings(restartSettings);});
+    Expect(settingsChange.wait_for(std::chrono::seconds(5))==std::future_status::ready&&settingsChange.get(),
+        "enable restart after lock for the independent restart path");
     const auto rebuilt=EmbeddedPlayers(parent);
     SendMessageW(hidden,WM_POWERBROADCAST,PBT_APMRESUMEAUTOMATIC,0);Pump(800);
     Expect(EmbeddedPlayers(parent)==rebuilt,"related resume and unlock notifications coalesce into one resource rebuild");
@@ -635,43 +767,40 @@ void ResumeRecovery(const fs::path& executable,const fs::path& video,const fs::p
     }
     players=EmbeddedPlayers(parent);
     Expect(players.size()==1&&probe.Open(players.front()),"repeated recovery retains one player");
+    const auto beforeCoverage=players;
     covered=true;SendMessageW(hidden,WM_POWERBROADCAST,PBT_APMPOWERSTATUSCHANGE,0);
-    Expect(Wait([&]{return EmbeddedPlayers(parent).empty()&&HasScreenState(session,display,"paused");},8000),
-        "long game coverage parks only that display's decoder");
-    probe.Close();Pump(2200);
-    Expect(EmbeddedPlayers(parent).empty(),"a still-covered desktop does not repeatedly rebuild its parked player");
+    Expect(Wait([&]{return EmbeddedPlayers(parent)==beforeCoverage&&HasScreenState(session,display,"paused")&&probe.Property("pause")==Json(true);},8000),
+        "fullscreen coverage pauses the existing player");
+    Pump(2200);
+    Expect(EmbeddedPlayers(parent)==beforeCoverage,"long fullscreen coverage retains the paused player");
     covered=false;SendMessageW(hidden,WM_POWERBROADCAST,PBT_APMPOWERSTATUSCHANGE,0);
-    Expect(Wait([&]{return EmbeddedPlayers(parent).size()==1&&HasScreenState(session,display,"playing");},8000),
-        "leaving a long game rebuilds the wallpaper on return to desktop");
+    Expect(Wait([&]{return EmbeddedPlayers(parent)==beforeCoverage&&HasScreenState(session,display,"playing")&&probe.Property("pause")==Json(false);},8000),
+        "leaving fullscreen resumes the same player");
     players=EmbeddedPlayers(parent);
-    Expect(players.size()==1&&probe.Open(players.front()),"game return reconnects to the one replacement player");
-    const auto beforePark=players;
+    Expect(players.size()==1&&probe.Follow(parent),"game return retains one attached player");
+    const auto beforeLock=players;
     SendMessageW(hidden,WM_WTSSESSION_CHANGE,WTS_SESSION_LOCK,0);
-    Expect(Wait([&]{return EmbeddedPlayers(parent).empty()&&HasScreenState(session,display,"paused");},8000),
-        "long lock parks the decoder while retaining the logical paused wallpaper");
-    Expect(session.HasWork(),"parked wallpaper keeps a resume owner without a child process");
-    probe.Close();
+    Expect(Wait([&]{return EmbeddedPlayers(parent)==beforeLock&&HasScreenState(session,display,"paused");},8000),
+        "lock keeps the player attached while paused");
     SendMessageW(hidden,WM_WTSSESSION_CHANGE,WTS_SESSION_UNLOCK,0);
-    Expect(Wait([&]{return EmbeddedPlayers(parent).size()==1&&HasScreenState(session,display,"playing");},8000),
-        "unlock rebuilds a parked player without a page command");
+    Expect(Wait([&]{return EmbeddedPlayers(parent).size()==1&&EmbeddedPlayers(parent)!=beforeLock&&HasScreenState(session,display,"playing");},8000),
+        "unlock rebuilds the player when restart after lock is enabled");
     players=EmbeddedPlayers(parent);
-    Expect(players.size()==1&&players!=beforePark&&probe.Open(players.front()),"unlock owns a fresh player and pipe");
+    Expect(players.size()==1&&players!=beforeLock&&probe.Follow(parent),"unlock owns a fresh player and pipe");
     const auto firstTime=probe.Property("time-pos");Pump(450);const auto lastTime=probe.Property("time-pos");
     Expect(probe.Property("pause")==Json(false)&&firstTime.is_number()&&lastTime.is_number()&&firstTime!=lastTime,
         "unlocked wallpaper has an advancing real video timeline");
     Send(session,Action::Pause,display);
-    Expect(Wait([&]{return HasScreenState(session,display,"paused")&&probe.Property("pause")==Json(true);}),"manual pause is persisted before parking");
+    Expect(Wait([&]{return HasScreenState(session,display,"paused")&&probe.Property("pause")==Json(true);}),"manual pause is persisted before lock");
     SendMessageW(hidden,WM_WTSSESSION_CHANGE,WTS_SESSION_LOCK,0);
-    Expect(Wait([&]{return EmbeddedPlayers(parent).empty();},8000),"manual-paused video also releases its decoder on long lock");
+    const auto beforeManualLock=EmbeddedPlayers(parent);
+    Expect(Wait([&]{return EmbeddedPlayers(parent)==beforeManualLock;},8000),"manual-paused video retains its player while locked");
     const auto manualUnlockRevision=State(session).value("revision",std::uint64_t{0});
-    probe.Close();SendMessageW(hidden,WM_WTSSESSION_CHANGE,WTS_SESSION_UNLOCK,0);
-    Expect(Wait([&]{return EmbeddedPlayers(parent).size()==1&&
+    SendMessageW(hidden,WM_WTSSESSION_CHANGE,WTS_SESSION_UNLOCK,0);
+    Expect(Wait([&]{return EmbeddedPlayers(parent).size()==1&&EmbeddedPlayers(parent)!=beforeManualLock&&
         State(session).value("revision",std::uint64_t{0})>manualUnlockRevision&&
         HasScreenState(session,display,"paused");},8000),
-        "unlock restores a manually paused wallpaper without overriding its preference");
-    // A child HWND and IPC pipe can appear before StartPlayback confirms its
-    // final pause policy. The previous parked snapshot was also paused, so
-    // require a completed publication above and retry the actual readback.
+        "unlock rebuilds a manually paused wallpaper without overriding its preference");
     Expect(Wait([&]{return probe.Follow(parent)&&probe.Property("pause")==Json(true);}),
         "manual pause survives the parked process replacement");
     Send(session,Action::Resume,display);
@@ -681,12 +810,13 @@ void ResumeRecovery(const fs::path& executable,const fs::path& video,const fs::p
     SendMessageW(hidden,WM_POWERBROADCAST,PBT_POWERSETTINGCHANGE,reinterpret_cast<LPARAM>(&power));
     SendMessageW(hidden,WM_POWERBROADCAST,PBT_APMSUSPEND,0);
     SendMessageW(hidden,WM_POWERBROADCAST,PBT_APMRESUMEAUTOMATIC,0);
-    Expect(Wait([&]{return EmbeddedPlayers(parent).empty()&&HasScreenState(session,display,"paused");},8000),
+    const auto beforeDisplayOff=EmbeddedPlayers(parent);
+    Expect(Wait([&]{return EmbeddedPlayers(parent)==beforeDisplayOff&&HasScreenState(session,display,"paused");},8000),
         "automatic system resume does not override a display that is still powered off");
-    probe.Close();power.value=1;
+    power.value=1;
     SendMessageW(hidden,WM_POWERBROADCAST,PBT_POWERSETTINGCHANGE,reinterpret_cast<LPARAM>(&power));
     Expect(Wait([&]{return EmbeddedPlayers(parent).size()==1&&HasScreenState(session,display,"playing");},8000),
-        "display-on notification independently resumes a parked wallpaper");
+        "display-on notification independently resumes the paused wallpaper");
     // Allow two low-frequency intervals for an owned replacement's CPU delta;
     // real display power and the user's running wallpaper remain untouched.
     Pump(2200);
@@ -719,7 +849,7 @@ void ResumeRecovery(const fs::path& executable,const fs::path& video,const fs::p
         begin=end+1;
     }
     Expect(sampled&&evented,"real session writes minute-history samples and immediate context events into its isolated directory");
-    Expect(paused&&parked,"resource history retains actual automatic/manual pause and parked policy transitions");
+    Expect(paused&&!parked,"resource history records pause transitions without parking playback policy");
     Expect(historicalPlayers.size()>=5&&history.summaryState.value("pidReplacements",std::size_t{0})>=4,
         "resource history links repeated owned PID replacements back to the same display");
     Expect(cpu,"resource history contains a real normalized CPU delta for an owned player");
@@ -819,7 +949,7 @@ void WatchdogRecovery(const fs::path& executable,const fs::path& video,const fs:
 }
 int main(int argc,char** argv) {
     if(argc!=4&&argc!=5) {
-        std::cerr<<"Usage: wallpaper-session-playback-test mpv.exe fixture-video.mp4 output-directory [resource-phase-seconds|--balanced-regression|--watchdog-regression|--resume-regression|--early-resume-regression]\n";return 2;
+        std::cerr<<"Usage: wallpaper-session-playback-test mpv.exe fixture-video.mp4 output-directory [resource-phase-seconds|--balanced-regression|--watchdog-regression|--game-regression|--resume-regression|--early-resume-regression|--dual-display-resume-regression]\n";return 2;
     }
     const auto executable=fs::absolute(fs::u8path(argv[1]));
     const auto video=fs::absolute(fs::u8path(argv[2]));
@@ -829,7 +959,8 @@ int main(int argc,char** argv) {
     const bool gameRegression=argc==5&&std::string(argv[4])=="--game-regression";
     const bool resumeRegression=argc==5&&std::string(argv[4])=="--resume-regression";
     const bool earlyResumeRegression=argc==5&&std::string(argv[4])=="--early-resume-regression";
-    if(argc==5&&!gameRegression&&!balancedRegression&&!watchdogRegression&&!resumeRegression&&!earlyResumeRegression) {
+    const bool dualDisplayResumeRegression=argc==5&&std::string(argv[4])=="--dual-display-resume-regression";
+    if(argc==5&&!gameRegression&&!balancedRegression&&!watchdogRegression&&!resumeRegression&&!earlyResumeRegression&&!dualDisplayResumeRegression) {
         const auto seconds=std::strtoul(argv[4],nullptr,10);
         if(seconds<3||seconds>30)return 2;
         resourceHoldMs=static_cast<DWORD>(seconds*1000);
@@ -838,12 +969,18 @@ int main(int argc,char** argv) {
     const auto root=output/(L"session-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
     fs::create_directories(root);
     const auto displays=lume::platform::windows::EnumerateMpvDisplays();
+    if(dualDisplayResumeRegression&&displays.size()<2) {
+        std::cerr<<"Dual-display resume regression requires two active displays. Found "<<displays.size()<<".\n";
+        return 2;
+    }
     Expect(!displays.empty(),"enumerated display without modifying Explorer");
     if(displays.empty())return 1;
     const auto display=displays.front().id;
     std::string first,second;
-    Expect(Setup(root,video,display,first,second),"import two isolated cleartext media and save manual pause");
-    if(first.empty()||second.empty())return 1;
+    if(!dualDisplayResumeRegression) {
+        Expect(Setup(root,video,display,first,second),"import two isolated cleartext media and save manual pause");
+        if(first.empty()||second.empty())return 1;
+    }
     const auto parent=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"Session playback verification",
         WS_POPUP,-30000,-30000,640,360,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     Expect(parent!=nullptr,"created owned off-screen parent");
@@ -856,6 +993,16 @@ int main(int argc,char** argv) {
     evidence["executable"]=executable.u8string();evidence["fixture"]=video.u8string();
     evidence["root_pid"]=GetCurrentProcessId();
     evidence["scope"]="owned 640x360 off-screen parent, real session and player descendants; not desktop/compositor acceptance";
+    if(dualDisplayResumeRegression) {
+        DualDisplayResumeRecovery(executable,video,root,display,displays[1].id,parent);
+        DestroyWindow(parent);
+        evidence["residual-pids"]=OwnedProcesses();
+        for(const auto& item:ownedHandles)CloseHandle(item.second);
+        ownedHandles.clear();
+        evidence["failures"]=failures;evidence["library-root"]=root.u8string();
+        std::ofstream(output/L"dual-display-resume-evidence.json")<<evidence.dump(2);
+        return failures?1:0;
+    }
     if(earlyResumeRegression) {
         EarlyResumeRecovery(executable,video,root,display,parent);
         DestroyWindow(parent);

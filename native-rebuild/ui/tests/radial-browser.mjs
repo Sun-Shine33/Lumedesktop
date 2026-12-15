@@ -187,7 +187,7 @@ try {
   for(const language of ['zh-CN','en']) {
     if(language==='en')await recorder.click();
     await page.evaluate(language=>window.radialFixture.receive({version:1,type:'app-settings-state',
-      revision:language==='en'?2:1,language,balancedMode:true,autostart:false,busy:false,error:'',
+      revision:language==='en'?2:1,language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,busy:false,error:'',
       update:{status:'idle',version:'',progress:0}}),language);
     if(language==='en') {
       assert.equal(await recorder.getAttribute('aria-pressed'),'false','language render cancels recording');

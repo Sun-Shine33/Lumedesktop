@@ -5,6 +5,7 @@
 #include "platform/windows/calendar/todo_sheet_window.h"
 #include "platform/windows/calendar/calendar_day_tooltip.h"
 #include "platform/windows/material/widget_material_runtime.h"
+#include "platform/windows/widget_ui/widget_canvas.h"
 #include <windows.h>
 #include <functional>
 #include <memory>
@@ -21,7 +22,10 @@ public:
     void SetGlassScope(uint32_t scope){if(glassScope_==scope)return;glassScope_=scope;if(window_)Paint();}
     HWND Handle() const { return window_; }
     bool IsRunning() const { return window_!=nullptr; }
-    WidgetMaterialState MaterialState() const { return material_.State(); }
+    WidgetMaterialState MaterialState() const {
+        return window_&&preferences_.MaterialChoice()==calendar::Material::Acrylic
+            ? WidgetMaterialState::Ready : material_.State();
+    }
     LumeMaterialStatus MaterialStatus() const { return material_.Status(); }
     void SetMaterialChanged(std::function<void()> callback) { onMaterialChanged_=std::move(callback); }
     const calendar::CalendarModel& Model() const { return model_; }
@@ -65,6 +69,8 @@ private:
     std::optional<calendar::Profile> confirmedBounds_;
     std::optional<calendar::Profile> interactionBounds_;
     std::unique_ptr<CalendarRenderer> renderer_; CalendarBitmap bitmap_;CalendarLayout layout_;
+    std::unique_ptr<WidgetCanvas> acrylicCanvas_;
+    WidgetBitmap acrylicBackground_;
     uint32_t glassScope_=3;  // glass_scope::Calendar until SetGlassScope.
     WidgetMaterialRuntime material_;
     std::function<void()> onMaterialChanged_;

@@ -1,10 +1,9 @@
-// The glass controls of one component's settings page: those of liquid glass,
-// or the three of 磨砂玻璃. Every component
-// keeps its own values; the shell stores them and hands them to the material
+// Material controls for the component shown on the settings page. Each
+// component keeps its own values; the shell stores them and updates the material
 // engine (apps/shell/glass_settings_session.cpp).
 import {escapeHTML as h,toggle} from './dom.js';
 import {t} from './localization.js';
-import {glassComponents,glassRanges,glassDefaults,glassValue,cornerComponents} from './glass-settings-protocol.js';
+import {acrylicKeys,glassComponents,glassRanges,glassDefaults,glassValue,cornerComponents} from './glass-settings-protocol.js';
 
 // Shared by every page of this window: what the shell last reported.
 const store={
@@ -35,15 +34,25 @@ const groups=()=>[
     ['shadowX',t('阴影位置 X','Shadow offset X')],['shadowY',t('阴影位置 Y','Shadow offset Y')]]],
 ];
 const frostRows=()=>[['frostTint',t('取色强度','Colour pick-up')],['frostBlur',t('模糊','Blur')],['frostBrightness',t('亮度','Brightness')]];
+const acrylicRows=()=>[
+  ['acrylicColor',t('色调','Tint')],
+  ['acrylicOpacity',t('色调浓度 (%)','Tint strength (%)')],
+  ['acrylicBlur',t('壁纸模糊 (%)','Wallpaper blur (%)')],
+  ['acrylicGrain',t('颗粒强度 (%)','Grain intensity (%)')],
+];
+const acrylicTitle=()=>t('亚克力材质','Acrylic');
 const progress=(key,value)=>{const [min,max]=glassRanges[key];return (value-min)/(max-min)*100;};
 const hex=values=>'#'+['tintRed','tintGreen','tintBlue'].map(key=>Math.round(values[key]).toString(16).padStart(2,'0')).join('');
+const acrylicHex=values=>'#'+values.acrylicColor.toString(16).padStart(6,'0');
 
 function row(component,key,label,values) {
   const id=`glass-${component}-${key}`;
   if(key==='blurEdge')
     return `<div class="glass-settings__row"><span class="glass-settings__label">${h(label)}</span>${toggle(values.blurEdge,label,'blurEdge',false,true).replace('data-action=','data-glass-toggle=')}</div>`;
-  if(key==='tint')
-    return `<div class="glass-settings__row"><label class="glass-settings__label" for="${id}">${h(label)}</label><input class="glass-settings__color" id="${id}" type="color" data-glass-color value="${hex(values)}"></div>`;
+  if(key==='tint'||key==='acrylicColor') {
+    const color=key==='tint'?hex(values):acrylicHex(values);
+    return `<div class="glass-settings__row"><label class="glass-settings__label" for="${id}">${h(label)}</label><input class="glass-settings__color" id="${id}" type="color" data-glass-color="${key}" value="${color}"></div>`;
+  }
   const [min,max,step]=glassRanges[key],value=values[key];
   // One cell of the grid: name and value on a line, the slider under them.
   // .setting-range only lends the slider its look; the shared slider
@@ -64,13 +73,12 @@ export function glassSettingsSection(component) {
     `<div class="glass-settings__panel" data-glass-groups><div class="glass-settings__tabs" role="tablist">${groups().map(([id,label])=>
       `<button type="button" role="tab" data-glass-tab="${id}" aria-selected="${store.tab===id}">${h(label)}</button>`).join('')}</div>${groups().map(([id,label,rows])=>
       `<div class="glass-settings__grid" role="tabpanel" aria-label="${h(label)}" data-glass-group="${id}"${store.tab===id?'':' hidden'}>${rows.map(([key,text])=>row(component,key,text,values)).join('')}</div>`).join('')}</div>`+
-    `<div class="glass-settings__panel" data-glass-frost hidden><div class="glass-settings__grid">${frostRows().map(([key,text])=>row(component,key,text,values)).join('')}</div></div></section>`;
+    `<div class="glass-settings__panel" data-glass-frost hidden><div class="glass-settings__grid">${frostRows().map(([key,text])=>row(component,key,text,values)).join('')}</div></div>`+
+    `<div class="glass-settings__panel" data-glass-acrylic hidden><div class="glass-settings__grid">${acrylicRows().map(([key,text])=>row(component,key,text,values)).join('')}</div></div></section>`;
 }
 
-// send(action,fields) posts one "glass-settings" command; isLiquid(component)
-// tells whether that component currently shows liquid glass, isFrosted(component)
-// whether it shows 磨砂玻璃.
-export function mountGlassSettings(root,{send,isLiquid=()=>true,isFrosted=()=>false}) {
+// send(action,fields) posts one "glass-settings" command.
+export function mountGlassSettings(root,{send,isLiquid=()=>true,isFrosted=()=>false,isAcrylic=()=>false}) {
   const queued=new Map();  // Values still being dragged, newest per control.
   let frame=0,active='',asked=false;
   const sectionOf=target=>target.closest?.('[data-glass-settings]');
@@ -92,19 +100,30 @@ export function mountGlassSettings(root,{send,isLiquid=()=>true,isFrosted=()=>fa
     if(number&&number!==except)number.value=String(value);
   };
   const paint=section=>{
-    const component=section.dataset.glassSettings,values=store.values[component],liquid=!!isLiquid(component),frosted=!liquid&&!!isFrosted(component);
+    const component=section.dataset.glassSettings,values=store.values[component];
+    const acrylic=!!isAcrylic(component),liquid=!acrylic&&!!isLiquid(component),frosted=!acrylic&&!liquid&&!!isFrosted(component);
+    const visible=liquid||frosted||acrylic;
     if(section.hasAttribute('data-glass-shape')){if(active!==`${component}:cornerRadius`)show(section,'cornerRadius',values.cornerRadius);return;}
     // Another material: the whole block, heading included, stays off the page.
-    (section.closest('[data-glass-wrap]')||section).hidden=!liquid&&!frosted;
+    section.hidden=!visible;
+    const wrapper=section.closest('[data-glass-wrap]');
+    if(wrapper)wrapper.hidden=!visible;
     section.querySelector('[data-glass-groups]').hidden=!liquid;
     section.querySelector('[data-glass-frost]').hidden=!frosted;
-    section.querySelector('[data-glass-title]').textContent=frosted?t('磨砂玻璃','Frosted glass'):t('液态玻璃','Liquid glass');
-    section.querySelector('[data-glass-status]').hidden=store.saved||!(liquid||frosted);
+    section.querySelector('[data-glass-acrylic]').hidden=!acrylic;
+    section.querySelector('[data-glass-title]').textContent=acrylic?acrylicTitle():frosted?t('磨砂玻璃','Frosted glass'):t('液态玻璃','Liquid glass');
+    const resetLabel=acrylic?t('恢复亚克力材质默认值','Restore acrylic defaults'):t('恢复玻璃默认值','Restore glass defaults');
+    const resetButton=section.querySelector('[data-glass-reset]');
+    resetButton.title=resetLabel;
+    resetButton.setAttribute('aria-label',resetLabel);
+    section.querySelector('[data-glass-status]').hidden=store.saved||!visible;
     for(const tab of section.querySelectorAll('[data-glass-tab]'))tab.setAttribute('aria-selected',String(tab.dataset.glassTab===store.tab));
     for(const group of section.querySelectorAll('[data-glass-group]'))group.hidden=group.dataset.glassGroup!==store.tab;
     for(const key of Object.keys(glassRanges))if(active!==`${component}:${key}`)show(section,key,values[key]);
-    const color=section.querySelector('[data-glass-color]');
-    if(color&&active!==`${component}:tint`)color.value=hex(values);
+    for(const picker of section.querySelectorAll('[data-glass-color]')) {
+      const key=picker.dataset.glassColor;
+      if(active!==`${component}:${key}`)picker.value=key==='tint'?hex(values):acrylicHex(values);
+    }
     const edge=section.querySelector('[data-glass-toggle]');
     if(edge){edge.classList.toggle('checked',values.blurEdge);edge.setAttribute('aria-checked',String(values.blurEdge));}
   };
@@ -119,13 +138,17 @@ export function mountGlassSettings(root,{send,isLiquid=()=>true,isFrosted=()=>fa
     const section=sectionOf(target),match=/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(target.value);
     if(!section||!match)return;
     const component=section.dataset.glassSettings;
+    if(target.dataset.glassColor==='acrylicColor'){
+      post(component,'acrylicColor',parseInt(target.value.slice(1),16),final);
+      return;
+    }
     ['tintRed','tintGreen','tintBlue'].forEach((key,index)=>post(component,key,parseInt(match[index+1],16),final&&index===2));
     if(final)flush();
   };
   const input=event=>{
     const target=event.target,section=sectionOf(target);if(!section)return;
     const component=section.dataset.glassSettings;
-    if(target.matches('[data-glass-color]')){active=`${component}:tint`;color(target,false);return;}
+    if(target.matches('[data-glass-color]')){active=`${component}:${target.dataset.glassColor}`;color(target,false);return;}
     const key=target.dataset.glassKey||target.dataset.glassNumber;if(!key)return;
     const raw=target.valueAsNumber;
     if(!Number.isFinite(raw)||raw<glassRanges[key][0]||raw>glassRanges[key][1])return;  // Still being typed.
@@ -142,17 +165,20 @@ export function mountGlassSettings(root,{send,isLiquid=()=>true,isFrosted=()=>fa
     if(!Number.isFinite(raw)){show(section,key,store.values[component][key]);return;}
     const value=glassValue(key,raw);show(section,key,value);post(component,key,value,true);
   };
-  const reset=component=>{
+  const reset=(component,target)=>{
     if(!glassComponents.includes(component))return false;
-    for(const id of [...queued.keys()])if(id.startsWith(`${component}:`))queued.delete(id);
-    if(active.startsWith(`${component}:`))active='';
-    store.values[component]=glassDefaults();sync();
-    return send('reset',{component});
+    const applies=key=>!target||(target==='acrylic')===acrylicKeys.includes(key);
+    const matches=id=>id.startsWith(`${component}:`)&&applies(id.slice(component.length+1));
+    for(const id of [...queued.keys()])if(matches(id))queued.delete(id);
+    if(matches(active))active='';
+    for(const [key,value] of Object.entries(glassDefaults()))if(applies(key))store.values[component][key]=value;
+    sync();
+    return send('reset',target?{component,target}:{component});
   };
   const click=event=>{
     const section=sectionOf(event.target);if(!section)return;
     const component=section.dataset.glassSettings;
-    if(event.target.closest('[data-glass-reset]')){reset(component);return;}
+    if(event.target.closest('[data-glass-reset]')){reset(component,isAcrylic(component)?'acrylic':'glass');return;}
     const tab=event.target.closest('[data-glass-tab]');
     if(tab){store.tab=tab.dataset.glassTab;sync();return;}
     if(event.target.closest('[data-glass-toggle]')){post(component,'blurEdge',!store.values[component].blurEdge,true);paint(section);}

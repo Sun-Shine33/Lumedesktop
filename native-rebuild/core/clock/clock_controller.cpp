@@ -1,4 +1,6 @@
 #include "core/clock/clock_controller.h"
+#include <algorithm>
+#include <cmath>
 #include <utility>
 namespace lume::clock {
 ClockController::ClockController(settings::ClockSettings initial, IClockRuntime& runtime, Save save)
@@ -32,8 +34,38 @@ bool ClockController::Handle(Action action) {
         next.Active().y = state_.Active().y;
         if (!ValidMaterial(static_cast<Style>(action.value), next.Active().material)) next.Active().material = kMaterialLiquid;
         break;
-    case ActionType::Scale: p.scale = action.value; break;
+    case ActionType::Scale:
+        if (action.value < kMinScalePercent || action.value > 300 || action.value % 10 != 0) return false;
+        if (p.width && IsCard(ParseStyle(next.style))) {
+            // Clamp the setting itself so returning the size slider to its previous
+            // value also returns the card to its previous dimensions at a size limit.
+            const int minScale = 10 * static_cast<int>(std::ceil(
+                static_cast<double>(p.scale * kCardMinExtent) / (10 * std::min(p.width, p.height))));
+            const int maxScale = 10 * (p.scale * kCardMaxExtent / (10 * std::max(p.width, p.height)));
+            action.value = std::clamp(action.value, minScale, maxScale);
+            const double factor = static_cast<double>(action.value) / p.scale;
+            p.width = static_cast<int>(std::lround(p.width * factor));
+            p.height = static_cast<int>(std::lround(p.height * factor));
+        }
+        p.scale = action.value;
+        if (!IsCard(ParseStyle(next.style)) || (!p.width && !p.height)) p.legacySize = false;
+        break;
     case ActionType::Position: p.x = action.value; p.y = action.secondary; break;
+    case ActionType::Bounds:
+        if (!IsCard(ParseStyle(next.style)) || p.locked ||
+            !ValidCardExtent(action.width) || !ValidCardExtent(action.height)) return false;
+        p.x = action.value; p.y = action.secondary;
+        p.width = action.width; p.height = action.height;
+        break;
+    case ActionType::ScaleAndPosition:
+        if (IsCard(ParseStyle(next.style)) || action.scale < kMinScalePercent || action.scale > 300 || action.scale % 10 != 0) return false;
+        p.x = action.value; p.y = action.secondary;
+        if (p.legacySize) {
+            action.scale = ((action.scale * 8 + 50) / 100) * 10;
+            p.legacySize = false;
+        }
+        p.scale = action.scale;
+        break;
     case ActionType::Color: p.color = action.value; p.alpha = action.secondary; p.customColor = true; break;
     case ActionType::Lock:
         if (action.value != 0 && action.value != 1) return false;
@@ -49,6 +81,8 @@ bool ClockController::Handle(Action action) {
         p.customColor = defaults.customColor;
         p.material = defaults.material;
         p.legacySize = defaults.legacySize;
+        p.width = defaults.width;
+        p.height = defaults.height;
         break;
     }
     default: return false;

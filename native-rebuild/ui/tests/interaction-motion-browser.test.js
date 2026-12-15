@@ -10,7 +10,7 @@ function installHost({language}){
     focusing:false,finished:false,remaining:0,hideFullscreen:true,topmost:false,hover:false,autoHide:true,
     hoverDelayMs:300,animationSpeed:'normal',bounce:'normal',size:'standard',material:'none',shape:'capsule',
     leftWidget:0,rightWidget:0,screen:1,screens:[1,2],loadStatus:'loaded',error:'',result:'snapshot',saved:false};
-  const settings=()=>({version:1,type:'app-settings-state',revision:revision++,language,balancedMode:true,
+  const settings=()=>({version:1,type:'app-settings-state',revision:revision++,language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},
     autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}});
   const receive=message=>listeners.forEach(listener=>listener({data:message}));
   window.motionHost={commands:[],reply(failed=false){
@@ -66,8 +66,11 @@ test('real entry: navigation, confirmed segments and anchored menus',{
       try{
         await page.addInitScript(installHost,{language});await page.goto(harness.origin);
         await page.locator('.HomeModuleTabs[data-lume-motion-group]').waitFor();
+        const navigation=page.locator('.HomeModuleTabs');
+        assert.match(await navigation.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(/,'home blends the wallpaper');
         const main=await sampleSlide(page,'.HomeModuleTabs','[data-view="desktopBeauty"]',path.join(harness.output,`${width}-${language}-main-mid.png`));
         assert.ok(main.replaced&&between(main.middle.x,main.start.x,main.end.x),'top-level highlight survives actual page reconstruction');
+        assert.equal(await navigation.evaluate(el=>getComputedStyle(el).backdropFilter),'none','the catalog slide has no backdrop sampling');
         const report={width,language,main};harness.report.viewports.push(report);
         await page.locator('[data-view="wallpaperOfficial"]').click();
         await page.locator('[data-wallpaper-select-trigger="wallpaper-kind"]').click();

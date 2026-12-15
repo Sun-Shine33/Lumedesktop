@@ -2,7 +2,7 @@ import { escapeHTML as h, back, toggle } from "./dom.js";
 import { modules, widgets, localizedItem } from "./catalog.js";
 import { t } from "./localization.js";
 import { wallpaperCollection, selectedWallpaper,
-  wallpaperPages, wallpaperPageSize, wallpaperBytes, wallpaperNotice, wallpaperError, wallpaperEngagementError,
+  wallpaperPages, wallpaperPageSize, wallpaperBytes, wallpaperDownloadActive, wallpaperNotice, wallpaperError, wallpaperEngagementError,
   wallpaperAssetFallbackUrl, wallpaperAssetPreferredUrl, wallpaperHomeItems,
   wallpaperHeroImageUrl, wallpaperThumbnailUrl, selectedWallpaperEngagement, canLikeWallpaper } from "./wallpapers.js";
 import { searchCatalog, taskbarDisplayedPreferences, organizerDisplayedEnabled } from "./state.js";
@@ -204,8 +204,27 @@ function wallpaperLoadingCards() {
   return Array.from({length:wallpaperPageSize},(_,index)=>
     `<div class="wallpaper-card wallpaper-card-loading" aria-hidden="true"><div class="wallpaper-card-placeholder wallpaper-card-placeholder-loading" style="--wallpaper-tone-a:hsl(${198+index*7} 28% 25%);--wallpaper-tone-b:hsl(${224+index*11} 24% 38%)"></div></div>`).join("");
 }
+function wallpaperTransferProgress(download) {
+  return download.total>0 ? `${Math.min(100,Math.floor(download.received/download.total*100))}%` : t("下载中…","Downloading…");
+}
+function wallpaperTransfers(state) {
+  const {download,downloadQueue,catalog}=state.wallpaper;
+  const active=download.status==="running" ? download.id : "";
+  const ids=[...(active ? [active] : []),...downloadQueue];
+  if (!ids.length) return "";
+  const rows=ids.map(id=>{
+    const item=catalog.find(item=>item.id===id);
+    const title=item?.title || id;
+    const cover=item && wallpaperAssetPreferredUrl(mediaImage(item));
+    const thumb=cover ? `<img src="${h(cover)}" alt="" loading="lazy" decoding="async">` : wallpaperIcon("image");
+    const status=id===active ? wallpaperTransferProgress(download) : t("等待下载…","Waiting to download…");
+    return `<li class="wallpaper-transfer" data-wallpaper-transfer-id="${h(id)}"><span class="wallpaper-transfer-thumb">${thumb}</span><span class="wallpaper-transfer-title" title="${h(title)}">${h(title)}</span><span class="wallpaper-transfer-status" data-wallpaper-transfer-status>${h(status)}</span><button type="button" class="wallpaper-transfer-cancel" data-wallpaper-action="cancelDownload" data-wallpaper-id="${h(id)}"${disabled(state.wallpaperStatus==="unavailable")}>${t("取消下载","Cancel download")}</button></li>`;
+  }).join("");
+  return `<section class="wallpaper-transfers" aria-label="${t("下载任务","Wallpaper downloads")}"><h2>${t("下载任务","Downloads")}</h2><ul>${rows}</ul></section>`;
+}
 function wallpaperGrid(state,collection) {
   const {source,items,query,kind,page}=collection;
+  const transfers=source==="local" ? wallpaperTransfers(state) : "";
   const importCard=source==="local" && page===1 && !query && kind==="all" ? wallpaperImportCard(state) : "";
   if (source==="official" && !items.length && state.wallpaper.catalogStatus==="loading") return wallpaperLoadingCards();
   let empty="";
@@ -217,14 +236,14 @@ function wallpaperGrid(state,collection) {
   if (!items.length && collectionFailed) {
     return `<div class="empty" role="status">${t("官方目录加载失败，请重试","Could not load the official library. Please try again.")} <button class="wallpaper-retry" data-wallpaper-action="refresh"${disabled(wallpaperBusy(state))}>${t("重试","Retry")}</button></div>`;
   }
-  if (!items.length) {
+  if (!items.length && (!transfers || query || kind!=="all")) {
     empty=query || kind==="image" ? t("没有找到匹配的壁纸","No matching wallpapers found") :
       source==="local" ? t("尚未添加壁纸，点击添加壁纸开始","No wallpapers yet. Add a wallpaper to get started.") :
       state.wallpaper.catalogStatus==="loading" ? t("正在读取官方壁纸…","Loading official wallpapers…") :
       state.wallpaper.catalogStatus==="failed" ? t("官方目录加载失败，请重试","Could not load the official library. Please try again.") :
       state.wallpaper.catalogStatus==="idle" ? t("正在准备官方壁纸…","Preparing official wallpapers…") : t("暂无官方壁纸","No official wallpapers");
   }
-  return importCard + items.map((item,index)=>wallpaperCard(item,source,index<8)).join("") +
+  return transfers + importCard + items.map((item,index)=>wallpaperCard(item,source,index<8)).join("") +
     (empty?`<div class="empty${importCard?" wallpaper-library-empty":""}" role="status">${empty}</div>`:"");
 }
 function wallpaperLibraryFooter(state,collection) {
@@ -278,7 +297,8 @@ function wallpaperSettings(state,item) {
 function wallpaperApplyLabel(state,item) {
   const download=state.wallpaper.download;
   if (download.id===(item.officialId || item.id) && download.status==="running")
-    return download.total>0 ? `${Math.min(100,Math.floor(download.received/download.total*100))}%` : t("下载中…","Downloading…");
+    return wallpaperTransferProgress(download);
+  if (state.wallpaper.downloadQueue.includes(item.officialId || item.id)) return t("等待下载…","Waiting to download…");
   if (!item.libraryItem) return t("下载并应用","Download and apply");
   return state.wallpaper.displays.some(display=>wallpaperDisplayApplied(display,item)) ?
     t("取消应用","Unapply") : t("应用","Apply");
@@ -300,20 +320,22 @@ function wallpaperApplyTargets(state,item,canApply) {
 function wallpaperDetailControls(state) {
   const item=selectedWallpaper(state);
   if (!item) return `<div class="wallpaper-detail-bar glass"><button class="wallpaper-detail-back" data-action="back" aria-label="${t("返回壁纸列表","Back to wallpapers")}" title="${t("返回壁纸列表","Back to wallpapers")}">${wallpaperIcon("back")}</button><span class="wallpaper-detail-info">${t("这张壁纸已不在库中","This wallpaper is no longer in the library")}</span></div>`;
-  const local=item.libraryItem,busy=wallpaperBusy(state);
-  const download=state.wallpaper.download;
+  const local=item.libraryItem,{download,downloadQueue}=state.wallpaper;
+  const id=item.officialId || item.id;
   const operationBlock=state.wallpaperStatus==="unavailable" ? wallpaperNotice(state) :
     state.wallpaperStatus==="loading" ? t("正在读取壁纸库，请稍候","Loading your wallpaper library. Please wait.") :
-    download.status==="running" ? t("正在下载壁纸，请稍候","Downloading wallpaper. Please wait.") :
-    busy ? wallpaperError("WALLPAPER_BUSY") : "";
+    wallpaperBusy(state) || state.wallpaper.status==="busy" ? wallpaperError("WALLPAPER_BUSY") : "";
+  const hostBlock=wallpaperDownloadActive(state) ? "" : operationBlock;
+  const transferBlock=download.status==="running" && download.id===id ? t("正在下载壁纸，请稍候","Downloading wallpaper. Please wait.") :
+    downloadQueue.includes(id) ? t("等待下载…","Waiting to download…") : "";
   const applyBlock=item.missing ? wallpaperError("missing-file") :
     item.kind==="video" && !state.wallpaper.playerAvailable ? wallpaperError("WALLPAPER_PLAYER_MISSING") :
-    !state.wallpaper.displays.length ? t("未检测到可用的显示器","No display is available.") : operationBlock;
+    !state.wallpaper.displays.length ? t("未检测到可用的显示器","No display is available.") : hostBlock || (!local && transferBlock);
   const canApply=!applyBlock && (!!local || !!item.officialId);
   const downloadLabel=t("下载壁纸","Download wallpaper");
   const downloadBlock=local?.missing ? wallpaperError("missing-file") :
     !item.officialId ? t("本地壁纸无需下载","Local wallpaper does not need to be downloaded.") :
-    local ? t("这张壁纸已在我的壁纸中","This wallpaper is already in My wallpapers.") : operationBlock;
+    local ? t("这张壁纸已在我的壁纸中","This wallpaper is already in My wallpapers.") : hostBlock || transferBlock;
   const engagement=selectedWallpaperEngagement(state,item);
   const liked=engagement?.status==="ready" && !engagement.error && engagement.liked;
   const likeTitle=engagement?.canLike ? liked?t("取消喜欢","Unlike"):t("喜欢","Like") :
@@ -323,7 +345,8 @@ function wallpaperDetailControls(state) {
   const applied=state.wallpaper.displays.some(display=>wallpaperDisplayApplied(display,item));
   const singleDirect=state.wallpaper.displays.length===1 && applied;
   const primary=`<div class="wallpaper-detail-apply-wrap"><button class="wallpaper-apply${applied ? " glass is-cancel" : ""}" ${singleDirect ? `data-wallpaper-action="stop" data-wallpaper-display="${h(state.wallpaper.displays[0].id)}"` : `data-wallpaper-panel="targets" aria-haspopup="menu" aria-expanded="${state.wallpaperPanel==="targets"}" aria-controls="wallpaper-target-menu"`}${applyBlock ? ` title="${h(applyBlock)}"` : ""}${disabled(!canApply)}><span>${wallpaperApplyLabel(state,item)}</span></button>${singleDirect ? "" : wallpaperApplyTargets(state,item,canApply)}</div>`;
-  const note=wallpaperNotice(state) || applyBlock || wallpaperEngagementError(engagement?.error);
+  const transferError=download.id===id && download.status==="failed" ? wallpaperError(download.error) : "";
+  const note=transferError || wallpaperNotice(state) || applyBlock || wallpaperEngagementError(engagement?.error);
   const preview=item.kind==="video" ? `<button class="wallpaper-preview-button" data-wallpaper-action="preview" aria-label="${t("播放预览","Play preview")}" title="${t("播放预览","Play preview")}" aria-pressed="false"${disabled(item.missing || state.wallpaperStatus==="unavailable")}>${wallpaperIcon("play")}</button>` : "";
   return `<div class="wallpaper-detail-bar glass"><button class="wallpaper-detail-back" data-action="back" aria-label="${t("返回壁纸列表","Back to wallpapers")}" title="${t("返回壁纸列表","Back to wallpapers")}">${wallpaperIcon("back")}</button><div class="wallpaper-detail-info"><h2 class="wallpaper-detail-title" title="${h(item.title)}">${h(item.title)}</h2><div class="wallpaper-detail-meta">${wallpaperMetadata(item)}</div></div><button class="wallpaper-icon-action download" data-wallpaper-action="download" data-wallpaper-id="${h(item.officialId || item.id)}" aria-label="${downloadLabel}" title="${h(downloadBlock || downloadLabel)}"${disabled(downloadBlock)}>${wallpaperIcon("download")}</button><button class="wallpaper-icon-action delete" data-wallpaper-action="remove" data-wallpaper-id="${h(local?.id || "")}" aria-label="${t("从我的壁纸移除","Remove from My wallpapers")}" title="${t("从我的壁纸移除","Remove from My wallpapers")}"${disabled(!local || operationBlock)}>${wallpaperIcon("trash")}</button><button class="wallpaper-icon-action settings" data-wallpaper-panel="settings" aria-label="${t("壁纸设置","Wallpaper settings")}" title="${t("壁纸设置","Wallpaper settings")}" aria-expanded="${settingsOpen}" aria-controls="wallpaper-info-sidebar">${wallpaperIcon("settings")}</button>${item.officialId?`<div class="wallpaper-detail-engagement"><button class="wallpaper-icon-action" data-wallpaper-action="like" data-wallpaper-id="${h(item.officialId)}" aria-pressed="${!!liked}" aria-label="${liked?t("取消喜欢","Unlike"):t("喜欢","Like")}" title="${likeTitle}"${disabled(!canLikeWallpaper(state,item))}>${wallpaperIcon("heart")}</button></div>`:""}<div class="wallpaper-detail-actions">${primary}</div></div>${wallpaperSettings(state,item)}${preview}<div class="wallpaper-detail-notice" role="status">${h(note)}</div>`;
 }
@@ -421,6 +444,11 @@ export function updateWallpaperPreviewButton(root,playing) {
 export function updateWallpaperDownloadControls(root,state) {
   const item=selectedWallpaper(state),label=root.querySelector(".wallpaper-apply > span");
   if (item && label) label.textContent=wallpaperApplyLabel(state,item);
+  const {download}=state.wallpaper;
+  if (download.status==="running") {
+    const status=root.querySelector(`[data-wallpaper-transfer-id="${CSS.escape(download.id)}"] [data-wallpaper-transfer-status]`);
+    if (status) status.textContent=wallpaperTransferProgress(download);
+  }
 }
 export function unavailablePage(title) {
   return `<div class="settings"><div class="settings-head">${back()}<div><h3>${h(title)}</h3><p>${t("该功能暂未接入","This feature is not yet available")}</p></div></div><div class="settings-body"><p>${t(`此版本尚未接入${h(title)}，没有更改系统设置。`,`${h(title)} is not available in this version. System settings have not been changed.`)}</p></div></div>`;

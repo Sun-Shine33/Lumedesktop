@@ -1,4 +1,5 @@
 #include "apps/shell/calendar_session.h"
+#include "core/widget/widget_preferences.h"
 #include "platform/windows/widget_ui/LumeWidgetColorPicker.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -62,6 +63,21 @@ std::optional<std::wstring> CalendarSession::HandlePage(ui::PageCommand command,
     if(command==ui::PageCommand::Ready) return State();
     if(command==ui::PageCommand::CalendarTextColor || command==ui::PageCommand::CalendarHighlightColor || command==ui::PageCommand::CalendarPanelColor)
         return EditColor(command,owner);
+    if(command>=ui::PageCommand::CalendarScaleFirst&&command<=ui::PageCommand::CalendarScaleLast){
+        const auto& preferences=controller_.Snapshot();
+        const auto* profile=preferences.Active();
+        if(!profile)return State(ui::CalendarPageResult::Applied);
+        const bool square=calendar::IsSquare(preferences.theme);
+        const int defaultWidth=preferences.theme==calendar::Theme::Todo?820:square?calendar::kSquareSize:calendar::kCompactWidth;
+        const int defaultHeight=preferences.theme==calendar::Theme::Todo?500:square?calendar::kSquareSize:calendar::kCompactHeight;
+        widget::Preferences geometry;geometry.width=profile->width;geometry.height=profile->height;
+        const widget::Limits limits{defaultWidth,defaultHeight,calendar::MinimumWidth(preferences.theme),
+            calendar::MinimumHeight(preferences.theme),calendar::kMaximumWidth,calendar::kMaximumHeight,false};
+        const auto scaled=widget::Scaled(geometry,widget::MinScalePercent+static_cast<int>(command)-
+            static_cast<int>(ui::PageCommand::CalendarScaleFirst),defaultWidth,limits);
+        Apply({calendar::ActionType::Size,0,0,scaled.width,scaled.height});
+        return State(ui::CalendarPageResult::Applied);
+    }
     if(const auto action=ui::CalendarActionForPage(command)) {
         Apply(*action);
         return State(ui::CalendarPageResult::Applied);
@@ -78,6 +94,7 @@ void CalendarSession::HandleNative(calendar::Action action) {
     if(request&&action.type==calendar::ActionType::Material) {
         const auto command=action.value==static_cast<int>(calendar::Material::LiquidGlass)?ui::PageCommand::CalendarLiquidGlass:
             action.value==static_cast<int>(calendar::Material::FrostedGlass)?ui::PageCommand::CalendarFrostedGlass:
+            action.value==static_cast<int>(calendar::Material::Acrylic)?ui::PageCommand::CalendarAcrylic:
             action.value==static_cast<int>(calendar::Material::Solid)?ui::PageCommand::CalendarSolid:action.value==static_cast<int>(calendar::Material::None)?ui::PageCommand::CalendarMaterialNone:ui::PageCommand::Invalid;
         if(command!=ui::PageCommand::Invalid){request(command,runtime_.Handle());return;}
     }

@@ -4,10 +4,12 @@
 #include "core/widget/widget_registry.h"
 #include "platform/windows/material/widget_material_runtime.h"
 #include "platform/windows/widget_ui/widget_snap_controller.h"
+#include "platform/windows/widget_ui/widget_canvas.h"
 #include <windows.h>
 #include <functional>
 #include <cstdint>
 #include <memory>
+#include <optional>
 
 namespace lume::platform::windows {
 class ClockRenderer;
@@ -42,6 +44,9 @@ private:
     void ShowMenu(POINT position);
     void Dispatch(clock::Action action);
     void ClearSnapGuides();
+    unsigned ResizeEdges(POINT client) const;
+    void PreviewResize(POINT client);
+    void EndResize(bool accept);
     POINT Constrain(POINT position, SIZE size) const;
     void UpdateMaterial(float cornerRadius);
     HINSTANCE instance_;
@@ -50,6 +55,8 @@ private:
     clock::Style style_ = clock::Style::Welfare;
     clock::Appearance appearance_;
     std::unique_ptr<ClockRenderer> renderer_;
+    std::unique_ptr<WidgetCanvas> acrylicCanvas_;
+    WidgetBitmap acrylicBackground_;
     std::uint32_t glassScope_ = 12;  // glass_scope::Clock
     WidgetMaterialRuntime material_;
     int attachedMaterial_ = clock::kMaterialNone;
@@ -61,9 +68,17 @@ private:
     bool menuOpen_ = false;
     POINT dragCursor_{};
     POINT dragOrigin_{};
+    struct ResizeGesture {
+        unsigned edges;
+        RECT startBounds;
+        POINT startCursor;
+        clock::Appearance preview;
+    };
+    std::optional<ResizeGesture> resize_;
     UINT dpi_ = 96;
     SIZE size_{};
     POINT contentOffset_{};
+    float cornerRadius_ = 0;
     unsigned snapEdges_=0;
     HWND snapSource_=nullptr;
     WidgetSnapController dragSnap_;

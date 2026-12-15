@@ -63,6 +63,7 @@ struct GlassOverlay { float x, y, width, height, radius; };
 struct GlassInstance {
   std::shared_ptr<lume_glass::WakeSignal> wake = std::make_shared<lume_glass::WakeSignal>();
   HWND owner = nullptr;
+  bool neutralOuterShadow = false;
   std::atomic<HWND> sceneAnchor{nullptr};
   std::atomic<HWND> surface{nullptr};
   std::atomic<bool> stop{false};
@@ -589,6 +590,7 @@ bool DrawLens(GlassInstance* glass, ID3D11DeviceContext* context, const OutputCa
       values.studio = glass->studioShape;
     }
     values.controls = lume_studio_shape::BuildControlConstants(StudioSettings(glass));
+    values.controls.edge2[3] = glass->neutralOuterShadow ? 1.f : 0.f;
     if (!HasWideSurface(glass)) values.controls.blur[2] = values.controls.blur[3] = 0;  // no room for a shadow
   }
   D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -1797,7 +1799,12 @@ extern "C" __declspec(dllexport) LumeMaterialHandle __cdecl LumeMaterialAttach(c
     if(slot==lume_glass::CaptureRetirementQueue::Invalid){LogNative("MaterialWorkerRetirementLimit",HRESULT_FROM_WIN32(ERROR_BUSY));return 0;}
     struct Reservation {unsigned slot;bool transferred=false;~Reservation(){if(!transferred)WorkerRetirement().Abandon(slot);}} reservation{slot};
     g->retirementSlot=slot;
-    g->owner=p->owner;Configure(*g,*p);RefreshLiveLens(g.get());
+    g->owner=p->owner;
+    wchar_t ownerClass[64]{};
+    if (GetClassNameW(p->owner, ownerClass, ARRAYSIZE(ownerClass))) {
+      g->neutralOuterShadow=wcscmp(ownerClass,lume::window_ids::DockBarClass)==0;
+    }
+    Configure(*g,*p);RefreshLiveLens(g.get());
     const auto id=g_nextId++;
     // Allocate the map entry before starting a worker, so a failed allocation cannot destroy a joinable thread.
     auto inserted=g_glasses.emplace(id,std::move(g));auto* raw=inserted.first->second.get();

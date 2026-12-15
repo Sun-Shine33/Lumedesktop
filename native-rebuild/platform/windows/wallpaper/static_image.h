@@ -27,6 +27,8 @@ struct StaticImage {
     int canvasWidth = 0, canvasHeight = 0;
     // Top-down opaque BGRA pixels, with source alpha composited over black.
     std::vector<std::uint32_t> pixels;
+    // Source dimensions after applying its rotation metadata.
+    unsigned sourceWidth = 0, sourceHeight = 0;
 };
 
 // With a callback source, localPath is a format hint only; it is never opened.

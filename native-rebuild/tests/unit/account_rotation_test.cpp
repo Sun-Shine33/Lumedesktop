@@ -142,5 +142,58 @@ int main() {
         Expect(backend.SignedIn()&&store->Load()->refreshToken=="fixture-refresh-R1"&&http->rejectedRefreshReuses==0,
             "early access expiry refreshes once before losing login");
     }
+    {
+        auto http = std::make_shared<testing::FixtureTransport>();
+        auto store = std::make_shared<testing::MemoryCredentials>();
+        http->subject = http->accountId = "991070cc-b62c-4c55-920e-358732c22a1e";
+        http->rotateRefreshTokens = true;
+        Backend backend(http, store, [] { return 1000; });
+        backend.Login(grant, cancel);
+        http->rejectProfileOnce = true;
+        const auto updated = backend.UpdateName("New Name", cancel);
+        Expect(updated.id == http->subject && updated.displayName == "New Name" && backend.SignedIn() &&
+            store->Load()->refreshToken == "fixture-refresh-R1" && store->clears == 0,
+            "the profile retry keeps the same verified UUID across credential replacement");
+    }
+    for (const auto status : {401u, 403u}) {
+        auto http = std::make_shared<testing::FixtureTransport>();
+        auto store = std::make_shared<testing::MemoryCredentials>();
+        http->rotateRefreshTokens = true;
+        Backend backend(http, store, [] { return 1000; });
+        backend.Login(grant, cancel);
+        http->tokenHttpStatus = status;
+        Reject([&] { backend.Refresh(cancel); }, Error::Service, "a gateway status during refresh is recoverable");
+        Expect(backend.SignedIn() && store->Load()->refreshToken == "fixture-refresh-R0" && store->clears == 0,
+            "the gateway did not revoke the local grant");
+        http->tokenHttpStatus = 200;
+        http->invalidGrant = true;
+        Reject([&] { backend.Refresh(cancel); }, Error::AuthRequired, "issuer explicitly rejects the refresh grant");
+        Expect(!backend.SignedIn() && !store->Load() && store->clears == 1,
+            "authoritative rejection still deletes the credential");
+    }
+    for (const auto stage : {Target::Userinfo, Target::Device, Target::ProfileRead}) {
+        auto http = std::make_shared<testing::FixtureTransport>();
+        auto store = std::make_shared<testing::MemoryCredentials>();
+        http->rotateRefreshTokens = true;
+        Backend backend(http, store, [] { return 1000; });
+        backend.Login(grant, cancel);
+        auto& status = stage == Target::Userinfo ? http->userinfoHttpStatus :
+            stage == Target::Device ? http->deviceHttpStatus : http->profileHttpStatus;
+        status = 401;
+        Reject([&] { backend.Refresh(cancel); }, Error::Service, "protected 401 after refreshing reports a service failure");
+        Expect(backend.SignedIn() && store->Load()->refreshToken == "fixture-refresh-R1" && store->clears == 0,
+            "the new durable token and last confirmed profile survive a downstream 401");
+        // While verification fails, a profile mutation must stop before POST.
+        Reject([&] { backend.UpdateName("Pending", cancel); }, Error::Service,
+            "the unverified rotation cannot authorize profile writes");
+        Expect(http->profileWrites == 0 && store->Load()->refreshToken == "fixture-refresh-R2",
+            "revalidation retries using only the most recent refresh token");
+        status = 200;
+        const auto checks = http->deviceChecks.load();
+        backend.CheckDevice(cancel);
+        Expect(backend.SignedIn() && store->Load()->refreshToken == "fixture-refresh-R3" &&
+            http->rejectedRefreshReuses == 0 && http->deviceChecks == checks + 1,
+            "the next successful revalidation checks the device once and recovers without signing in again");
+    }
     std::cout << "refresh rotation survives downstream failure, retry and restart\n";
 }

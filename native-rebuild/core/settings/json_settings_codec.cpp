@@ -30,6 +30,8 @@ bool Appearance(Reader& reader, clock::Appearance& appearance) {
         else if (key == "locked") { flag = 64; if (!reader.Boolean(appearance.locked)) return false; }
         else if (key == "material") { flag = 128; if (!reader.Integer(appearance.material)) return false; }
         else if (key == "legacySize") { flag = 256; if (!reader.Boolean(appearance.legacySize)) return false; }
+        else if (key == "width") { flag = 512; if (!reader.Integer(appearance.width)) return false; }
+        else if (key == "height") { flag = 1024; if (!reader.Integer(appearance.height)) return false; }
         else return false;
         if (seen & flag) return false;
         seen |= flag;
@@ -37,7 +39,10 @@ bool Appearance(Reader& reader, clock::Appearance& appearance) {
     // Profiles saved through 1.1.5 used a 152-DIP card and a 320x152-DIP strip.
     if (!(seen & 256u)) appearance.legacySize = true;
     // "material" arrived later: files written before it keep the profile's default.
-    return reader.Take('}') && (seen & 127u) == 127u && clock::ValidAppearance(appearance);
+    const bool hasWidth = (seen & 512u) != 0;
+    const bool hasHeight = (seen & 1024u) != 0;
+    return reader.Take('}') && (seen & 127u) == 127u && hasWidth == hasHeight &&
+        clock::ValidAppearance(appearance);
 }
 
 bool Profiles(Reader& reader, clock::Profiles& profiles) {
@@ -134,7 +139,9 @@ bool JsonSettingsCodec::Encode(const SettingsSnapshot& value, std::string& out) 
         out += std::string(",\"customColor\":") + (p.customColor ? "true" : "false");
         out += std::string(",\"locked\":") + (p.locked ? "true" : "false");
         out += ",\"material\":" + std::to_string(p.material);
-        out += std::string(",\"legacySize\":") + (p.legacySize ? "true}" : "false}");
+        out += std::string(",\"legacySize\":") + (p.legacySize ? "true" : "false");
+        if (p.width) out += ",\"width\":" + std::to_string(p.width) + ",\"height\":" + std::to_string(p.height);
+        out += '}';
     }
     out += "}},\"widgets\":[]}";
     return true;

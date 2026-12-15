@@ -1,10 +1,11 @@
 # Lume Taskbar Core source
 
-Lume Taskbar Core is built from TranslucentTB 2026.1 under GPL-3.0.
+Lume Taskbar Core is built from TranslucentTB 2026.2 under GPL-3.0.
+The `2026.1` directory is retained for compatibility with the runtime cache.
 
 - Upstream repository: https://github.com/TranslucentTB/TranslucentTB
-- Upstream tag: `2026.1`
-- Pinned commit: `322e2b7395a51975150126276308b415970e080b`
+- Upstream tag: `2026.2`
+- Pinned commit: `d4636e439865df0a1a1419db408e055740ce5c74`
 - Lume patch: `lume-taskbar-core.patch`
 - License: `LICENSE.md` (GPL-3.0)
 
@@ -17,7 +18,13 @@ for XAML teardown or the process-death fallback. These core configuration change
 remain gated by the build define. ExplorerTAP also retains the latest appearance
 request while a taskbar frame's XAML background Fill initializes, saves the first
 non-null original brush before applying it, and cancels callbacks on replacement
-or removal. This is frame-local and does not change the COM ABI or TAP API version 4.
+or removal. TAP API version 5 exposes per-taskbar effect confirmation.
+
+The core and ExplorerTAP use `Common/lumestatus.hpp` to report startup,
+failure and effect status. The writer opens the host-supplied path with
+`OPEN_ALWAYS`, writes from the beginning and truncates the previous tail.
+Heartbeats reuse one file without creating, renaming or deleting a temporary
+file. The host excludes concurrent writes while reading a single snapshot.
 
 After the build, `tools/brand-taskbar-core.ps1` replaces every icon group in
 `LumeTaskbarCore.exe` (x64 and arm64) with `packaging/lume.ico`, so the process
@@ -25,26 +32,20 @@ no longer shows the TranslucentTB artwork. Only icon resources change.
 
 ## Rebuild
 
-1. Clone the upstream repository and checkout the pinned commit, including its
-   submodules.
+1. Clone the upstream repository and check out the pinned commit.
 2. Apply `lume-taskbar-core.patch` with `git apply`.
 3. Restore the solution's NuGet packages.
 4. Install the vcpkg dependency union for both `x64-windows` and
    `arm64-windows`, plus `detours` and `wil` for the corresponding
    `*-windows-static` triplets. Use the upstream overlay ports in
    `vcpkg/ports`.
-5. Run `tools/build-translucenttb-core.ps1` from the Lume repository with the
+5. Run `native-rebuild/tools/build-taskbar-core.ps1` from the Lume repository with the
    required Visual Studio, vcpkg, UWP MSBuild and VC Runtime SDK paths.
    Then run `native-rebuild/tools/brand-taskbar-core.ps1 -Executable <exe>
    -Icon native-rebuild/packaging/lume.ico` for each architecture.
 
 The build used MSBuild 17.14.40, MSVC 14.44.35207, Windows SDK 10.0.26100.0,
 and vcpkg commit `84bab45d415d22042bd0b9081aea57f362da3f35`.
-
-ExplorerTAP was rebuilt from `ExplorerTAP/ExplorerTAP.vcxproj` for x64 and
-ARM64 with MSBuild 17.14.33 and MSVC 14.44.35207, using the pinned SDK,
-Detours and WIL dependencies above and the upstream static CRT setting. Only
-ExplorerTAP.dll changed; the taskbar core executable was not rebuilt.
 
 `resources.pri` and the two splash assets are unmodified files from the
 TranslucentTB 2026.1 portable payload. `settings.json` is retained for runtime
@@ -63,4 +64,4 @@ Lume ships the original signed AppX packages under each architecture's
 `frameworks/` directory and deploys missing frameworks on the taskbar worker,
 for the current user, before starting the core. See `FRAMEWORKS-SOURCES.md`.
 Existing healthy newer packages are retained. No Store/network connection is
-required, and the core executable remains the same pinned upstream build.
+required.

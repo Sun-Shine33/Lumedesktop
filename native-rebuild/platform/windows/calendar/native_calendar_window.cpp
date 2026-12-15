@@ -1,4 +1,5 @@
 #include "platform/windows/calendar/native_calendar_window.h"
+#include "platform/windows/material/acrylic_foreground.h"
 #include "platform/windows/widget_ui/widget_corner.h"
 #include "platform/windows/lume_window_ids.h"
 #include "platform/windows/widget_ui/StdAfx.h"
@@ -96,6 +97,7 @@ void NativeCalendarWindow::Stop() {
     if(window_)KillTimer(window_,kAgendaTimer);
     if(window_) {const auto old=window_;KillTimer(old,kMidnightTimer);KillTimer(old,kHighlightTimer);dragging_=false;sizing_=false;if(GetCapture()==old)ReleaseCapture();DestroyWindow(old);window_=nullptr;}
     renderer_.reset();bitmap_={};view_={};snap_={};confirmedBounds_.reset();interactionBounds_.reset();remoteEdges_=0;remoteSource_=nullptr;initialPending_=false;stopping_=false;
+    acrylicCanvas_.reset();acrylicBackground_={};
     todos_.Update({});agenda_={};
 }
 calendar::Profile NativeCalendarWindow::CurrentBounds() const {
@@ -142,11 +144,23 @@ bool NativeCalendarWindow::Paint() {
     if(view_.cellScrollMonth!=model_.BrowseAnchor()){view_.cellScroll={};view_.cellScrollMonth=model_.BrowseAnchor();}
     view_.pickerVisible=picker_.IsOpen();auto renderState=view_;renderState.alignedEdges|=remoteEdges_;renderState.glassScope=glassScope_;
     renderState.weather=weather_;
-    renderState.materialReady=preferences_.MaterialChoice()!=calendar::Material::Solid&&preferences_.MaterialChoice()!=calendar::Material::None&&material_.State()==WidgetMaterialState::Ready;
+    const auto selection=preferences_.MaterialChoice();
+    const bool acrylic=selection==calendar::Material::Acrylic;
+    renderState.materialReady=(selection==calendar::Material::LiquidGlass||
+        selection==calendar::Material::FrostedGlass)&&material_.State()==WidgetMaterialState::Ready;
     picker_.SetMaterialReady(renderState.materialReady);
     renderState.todos=&todos_;renderState.time=todoPort_.time;
     widget_snap::SetEdges(window_,renderState.alignedEdges);
     if(!renderer_->Render(renderPrefs,model_,dpi_,bitmap_,renderState,&layout_,&agenda_))return false;
+    if(acrylic){
+        if(!acrylicCanvas_)acrylicCanvas_=std::make_unique<WidgetCanvas>();
+        BlendAcrylicBehind(*acrylicCanvas_,acrylicBackground_,bitmap_.pixels,bitmap_.width,bitmap_.height,
+            dpi_,window_,glassScope_,layout_.cornerRadius);
+    }else if(acrylicCanvas_){
+        ForgetAcrylicWindow(window_);
+        acrylicCanvas_.reset();
+        acrylicBackground_={};
+    }
     view_.agendaScroll=std::min(view_.agendaScroll,agenda_.maxScroll);
     if(view_.agendaFocus>=static_cast<int>(agenda_.rows.size())*3){
         view_.agendaFocus=agenda_.rows.empty()?-1:static_cast<int>(agenda_.rows.size())*3-1;
@@ -168,7 +182,10 @@ void NativeCalendarWindow::UpdateMaterial() {
     if(!window_||stopping_)return;
     // The "普通" material draws its own opaque panel.
     const auto selection=preferences_.MaterialChoice();
-    if(selection==calendar::Material::Solid||selection==calendar::Material::None){if(material_.State()!=WidgetMaterialState::Detached)material_.Detach();return;}
+    if(selection!=calendar::Material::LiquidGlass&&selection!=calendar::Material::FrostedGlass){
+        if(material_.State()!=WidgetMaterialState::Detached)material_.Detach();
+        return;
+    }
     LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window_;
     p.frosted=selection==calendar::Material::FrostedGlass;p.studioScope=glassScope_;
     const auto rgb=preferences_.TextColor().rgb;
@@ -235,7 +252,10 @@ void NativeCalendarWindow::ShowMenu(POINT position) {
     dayTooltip_.Hide();picker_.Close();MenuGraphics graphics;if(!graphics.valid)return;
     menuOpen_=true;const auto alive=alive_;const auto owner=window_;
     const auto selection=preferences_.MaterialChoice();
-    const auto command=LumeWidgetMenu::ShowActions(owner,position,false,false,false,false,selection!=calendar::Material::LiquidGlass,true,preferences_.locked,true,static_cast<int>(preferences_.theme),selection==calendar::Material::Solid,L"新建日历",selection==calendar::Material::None);
+    const auto command=LumeWidgetMenu::ShowActions(owner,position,false,false,false,false,
+        selection==calendar::Material::FrostedGlass,true,preferences_.locked,true,
+        static_cast<int>(preferences_.theme),selection==calendar::Material::Solid,L"新建日历",
+        selection==calendar::Material::None,true,true,selection==calendar::Material::Acrylic);
     if(!*alive)return;
     menuOpen_=false;if(window_!=owner||!IsWindow(owner))return;
     switch(command) {
@@ -255,6 +275,7 @@ void NativeCalendarWindow::ShowMenu(POINT position) {
     case LumeWidgetMenu::CalendarSquareCommand+2:case LumeWidgetMenu::CalendarSquareCommand+3:
         Dispatch({calendar::ActionType::SelectTheme,static_cast<int>(calendar::Theme::Tile)+static_cast<int>(command-LumeWidgetMenu::CalendarSquareCommand)});return;
     case 20:Dispatch({calendar::ActionType::Material,2});return;
+    case LumeWidgetMenu::AcrylicCommand:Dispatch({calendar::ActionType::Material,static_cast<int>(calendar::Material::Acrylic)});return;
     case 21:case 22:case 23:{
         // Like the clock: 21 background (the solid material), 23 text, 22 accent.
         const auto current=command==21?preferences_.PanelColor():command==23?preferences_.TextColor():preferences_.HighlightColor();
@@ -277,7 +298,7 @@ void NativeCalendarWindow::TogglePicker() {
     picker_.SetOpaque(layout_.picker.Bottom()>static_cast<float>(bounds.bottom-bounds.top)*96/dpi_);
     picker_.Open(instance_,window_,r,dpi_,preferences_,model_.BrowseAnchor(),model_.Today(),[this](int year,int month){model_.SetMonth(year,month);
         if(TimeGridShown()&&(model_.Selected().year!=year||model_.Selected().month!=month)){model_.SelectDate({year,month,1});view_.boardScroll=-1;}
-        Paint();},[this](bool restore){view_.focus=1;view_.keyboardFocus=restore;POINT p{};GetCursorPos(&p);ScreenToClient(window_,&p);const bool mouseClosing=!restore&&(GetAsyncKeyState(VK_LBUTTON)<0);closedPickerClickUntil_=mouseClosing?GetTickCount64()+250:0;suppressPickerClick_=mouseClosing&&layout_.title.Contains(static_cast<float>(p.x)*96/dpi_,static_cast<float>(p.y)*96/dpi_);if(!stopping_)Paint();},material_.State()==WidgetMaterialState::Ready);Paint();
+        Paint();},[this](bool restore){view_.focus=1;view_.keyboardFocus=restore;POINT p{};GetCursorPos(&p);ScreenToClient(window_,&p);const bool mouseClosing=!restore&&(GetAsyncKeyState(VK_LBUTTON)<0);closedPickerClickUntil_=mouseClosing?GetTickCount64()+250:0;suppressPickerClick_=mouseClosing&&layout_.title.Contains(static_cast<float>(p.x)*96/dpi_,static_cast<float>(p.y)*96/dpi_);if(!stopping_)Paint();},material_.State()==WidgetMaterialState::Ready,glassScope_);Paint();
 }
 CalendarHit NativeCalendarWindow::HitTest(float x,float y) const {
     const auto hit=layout_.HitTest(x,y);
@@ -373,11 +394,18 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     if(message==WM_NCCREATE){self=static_cast<NativeCalendarWindow*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);self->window_=w;SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
     if(!self)return DefWindowProcW(w,message,wp,lp);
     if(message==WM_WINDOWPOSCHANGING)desktop_level::Changing(lp);  // stays at desktop level when activated
-    if(message==WM_NCDESTROY)desktop_level::Forget(w);
+    if(message==WM_NCDESTROY){desktop_level::Forget(w);ForgetAcrylicWindow(w);}
     if(message==widget_corner::Message()){if(IsWindowVisible(w))self->Paint();return 0;}
     if(message==desktop_level::Message()){if(IsWindowVisible(w))desktop_level::Place(w,false);return 0;}
     switch(message) {
     case LumeMaterialStatusChangedMessage:{self->Paint();const auto callback=self->onMaterialChanged_;if(callback)callback();return 0;}
+    case LumeAcrylicChangedMessage:
+        if(self->preferences_.MaterialChoice()==calendar::Material::Acrylic)self->Paint();
+        return 0;
+    case WM_MOVE:
+        if(self->dragging_&&self->preferences_.MaterialChoice()==calendar::Material::Acrylic&&IsWindowVisible(w))
+            self->Paint();
+        break;
     case widget_snap::CancelMessage:{
         const auto edges=self->view_.alignedEdges|self->remoteEdges_;
         KillTimer(w,kHighlightTimer);KillTimer(w,kRemoteHighlightTimer);
@@ -422,6 +450,8 @@ LRESULT CALLBACK NativeCalendarWindow::WindowProc(HWND w,UINT message,WPARAM wp,
     case WM_TIMECHANGE:self->RefreshToday();return 0;
     case WM_POWERBROADCAST:if(wp==PBT_APMRESUMEAUTOMATIC||wp==PBT_APMRESUMESUSPEND)self->RefreshToday();return TRUE;
     case WM_SETTINGCHANGE:
+        if(wp==SPI_SETDESKWALLPAPER&&self->preferences_.MaterialChoice()==calendar::Material::Acrylic)
+            InvalidateAcrylicWallpaper();
         // Taskbar resized, moved or set to auto-hide: stay in the new work area.
         if(wp==SPI_SETWORKAREA){const auto confirmed=self->confirmedBounds_;if(self->ApplyBounds(true,confirmed?&*confirmed:nullptr))self->confirmedBounds_=self->CurrentBounds();}
         break;

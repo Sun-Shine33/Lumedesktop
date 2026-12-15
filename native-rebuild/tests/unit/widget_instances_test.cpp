@@ -171,10 +171,14 @@ int main() {
             auto reply = glass.Handle(set("cornerRadius", 10));
             Expect(reply && Has(almanacPart(*reply), L"\"cornerRadius\":10.0") && corner::Resolve(scope::Almanac, 22) == 10 &&
                    corner::Resolve(added, 22) == 22, "the first widget's radius is set; the added one keeps the default");
+            glass.Handle(set("acrylicOpacity", 21));
             shown = added;
-            Expect(Has(almanacPart(glass.State()), L"\"cornerRadius\":22.0"), "the page shows the added widget's own values");
+            Expect(Has(almanacPart(glass.State()), L"\"cornerRadius\":22.0") &&
+                   Has(almanacPart(glass.State()), L"\"acrylicOpacity\":66"), "the page shows the added widget's own defaults");
             reply = glass.Handle(set("cornerRadius", 30));
             glass.Handle(set("refThickness", 44));
+            glass.Handle(set("acrylicColor", 0x204060));
+            glass.Handle(set("acrylicOpacity", 74));
             Expect(reply && corner::Resolve(added, 22) == 30 && corner::Resolve(scope::Almanac, 22) == 10 &&
                    Has(almanacPart(glass.State()), L"\"refThickness\":44.0"), "the added widget takes its own radius and glass");
             shown = scope::Almanac;
@@ -189,11 +193,18 @@ int main() {
             lume::shell::GlassSettingsSession glass(glassPath);
             glass.SetResolver([&](uint32_t kind) { return kind == scope::Almanac ? shown : kind; });
             Expect(corner::Resolve(added, 22) == 30 && corner::Resolve(scope::Almanac, 22) == 10 &&
-                   Has(almanacPart(glass.State()), L"\"refThickness\":44.0"), "both come back after a restart");
+                   Has(almanacPart(glass.State()), L"\"refThickness\":44.0") &&
+                   Has(almanacPart(glass.State()), L"\"acrylicColor\":2113632") &&
+                   Has(almanacPart(glass.State()), L"\"acrylicOpacity\":74"), "glass, radius and acrylic settings come back after a restart");
+            glass.Handle(LR"({"version":1,"scope":"glass-settings","action":"reset","component":"almanac","target":"acrylic"})");
+            Expect(Has(almanacPart(glass.State()), L"\"acrylicOpacity\":66") &&
+                   Has(almanacPart(glass.State()), L"\"refThickness\":44.0") &&
+                   corner::Resolve(added, 22) == 30, "acrylic reset preserves the chosen widget's glass and shape");
             glass.ResetScope(added);
             Expect(corner::Resolve(added, 22) == 22 && corner::Resolve(scope::Almanac, 22) == 10 &&
                    Has(almanacPart(glass.State()), L"\"refThickness\":20.0"), "a reused slot starts from the default glass; the first widget keeps its own");
             shown = scope::Almanac;
+            Expect(Has(almanacPart(glass.State()), L"\"acrylicOpacity\":21"), "the first widget keeps its own acrylic values");
             glass.Reset("almanac");
             Expect(corner::Resolve(scope::Almanac, 22) == 22, "the page's restore-defaults puts the shown widget back");
             glass.Flush();

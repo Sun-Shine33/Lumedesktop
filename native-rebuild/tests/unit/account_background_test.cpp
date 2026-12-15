@@ -148,7 +148,11 @@ int main() {
         shell::AccountSession session(GetModuleHandleW(nullptr),options,{});session.Restore();
         Until([&]{return StrictJson(Utf8(session.State()))["error"]=="service-unavailable";},
             "startup outage is reported without deleting retained credentials");
-        Expect(store->Load()&&http->auth.tokenRequests==1&&!session.SignedIn(),"failed restoration never fabricates authentication");
+        const auto recovering=StrictJson(Utf8(session.State()));
+        Expect(recovering["status"]=="restoring"&&recovering["busy"]==false&&recovering["profile"].is_null()&&
+            store->Load()&&http->auth.tokenRequests==1&&!session.SignedIn(),"temporary failure retains credentials and publishes recovery without fabricating authentication");
+        session.HandlePage({ui::AccountAction::Login,{}});
+        Expect(StrictJson(Utf8(session.State()))["status"]=="restoring","login cannot interrupt recovery of saved credentials");
         http->auth.jwksStatus=200;*now=1006;
         Until([&]{return session.SignedIn();},"transient startup outage automatically recovers without restarting or logging in again");
         Expect(store->Load()->refreshToken=="fixture-refresh-R1","restoration retry uses valid retained credential");
@@ -169,8 +173,42 @@ int main() {
         Until([&]{return h.http->deviceChecks>before&&h.State()["error"]=="service-unavailable";},
             "temporary device service outage is visible");
         Expect(h.session->SignedIn()&&h.store->Load(),"temporary device outage preserves verified login");
-        h.http->deviceUnavailable=false;*h.now+=61;
+        const auto firstFailure=h.http->deviceChecks.load();
+        *h.now+=61;Pump(1050);
+        Expect(h.http->deviceChecks==firstFailure,"after a transient error, do not retry at the healthy one-minute cadence");
+        h.http->deviceUnavailable=false;h.http->deviceHttpStatus=204;
+        *h.now+=59;
+        // Wait for a changed public error so the retry has been fully drained
+        // before advancing the fake clock again.
+        Until([&]{return h.http->deviceChecks>firstFailure&&h.State()["error"]=="invalid-response";},
+            "first device retry after two minutes");
+        const auto secondFailure=h.http->deviceChecks.load();
+        h.http->deviceHttpStatus=200;*h.now+=120;Pump(1050);
+        Expect(h.http->deviceChecks==secondFailure,"repeated outage doubles device check backoff");
+        *h.now+=120;
         Until([&]{return h.State()["error"]=="";},"device check recovers automatically without login");
+        const auto recovered=h.http->deviceChecks.load();h.http->deviceInactive=true;*h.now+=60;
+        Until([&]{return h.State()["status"]=="signed-out";},"healthy cadence resets to one minute and honors device revocation");
+        Expect(h.http->deviceChecks>recovered&&!h.store->Load(),"recovery does not weaken one-device enforcement");
+    }
+    {
+        auto http=std::make_shared<testing::FixtureTransport>();
+        auto store=std::make_shared<testing::MemoryCredentials>();
+        Backend seed(http,store,[]{return 1000;});Cancellation cancel;
+        seed.Login({"fixture-code","fixture-nonce","fixture-verifier"},cancel);
+        shell::AccountSessionOptions options;options.verification=true;options.transport=http;options.credentials=store;
+        options.clock=[]{return 1000;};http->jwksStatus=503;
+        shell::AccountSession session(GetModuleHandleW(nullptr),options,{});session.Restore();
+        Until([&]{return StrictJson(Utf8(session.State()))["error"]=="service-unavailable";},"manual retry starts with stalled restore");
+        http->jwksStatus=200;
+        session.HandlePage({ui::AccountAction::Snapshot,{}});
+        Pump(100);
+        Expect(http->tokenRequests==1&&!session.SignedIn(),"reading account state does not bypass restore backoff");
+        const auto retry=ui::ParseAccountPageJson(LR"({"version":1,"scope":"account","action":"retryRestore"})");
+        Expect(retry.has_value(),"retry command reaches the native account bridge");
+        session.HandlePage(*retry);
+        Until([&]{return session.SignedIn();},"explicit retry resumes restore before the timer without opening a browser");
+        Expect(http->tokenRequests==2&&store->Load(),"explicit retry restores the saved session");
     }
     CoUninitialize();
     std::cout << "quiet device checks, queued user work and rotating logout races passed\n";

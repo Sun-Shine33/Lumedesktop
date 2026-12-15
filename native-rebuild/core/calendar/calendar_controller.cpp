@@ -52,6 +52,10 @@ bool CalendarController::Handle(Action action) {
     case ActionType::Bounds:
         *next.Active() = {action.value,action.secondary,action.width,action.height,true};
         break;
+    case ActionType::Size:
+        next.Active()->width = action.width;
+        next.Active()->height = action.height;
+        break;
     case ActionType::Reset: {
         Preferences defaults;
         defaults.theme = next.theme;
@@ -66,7 +70,7 @@ bool CalendarController::Handle(Action action) {
     if (!ValidPreferences(next)) return false;
     const bool applied = action.type == ActionType::Reset ? runtime_.ApplyReset(next) :
         action.type == ActionType::SelectTheme ? runtime_.ApplyTheme(next,useCurrentPosition) :
-        action.type == ActionType::Bounds ? runtime_.ApplyBounds(next) : runtime_.Apply(next);
+        action.type == ActionType::Bounds || action.type == ActionType::Size ? runtime_.ApplyBounds(next) : runtime_.Apply(next);
     if (!applied) {
         error_ = runtime_.ApplyRollback(state_) ? ControllerError::Runtime : ControllerError::Rollback;
         return false;

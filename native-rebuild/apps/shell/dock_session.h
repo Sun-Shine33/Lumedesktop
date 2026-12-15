@@ -6,6 +6,7 @@
 #include "platform/windows/widget_ui/widget_canvas.h"
 #include "platform/windows/display_monitors.h"
 #include "platform/windows/minimize_animation/minimize_animation_runtime.h"
+#include "platform/windows/organizer/dock_shell_menu.h"
 #include <windows.h>
 #include <functional>
 #include <memory>
@@ -25,6 +26,9 @@ struct DockSessionOptions {
     std::function<std::vector<platform::windows::DisplayMonitor>()> monitors;
     std::function<HWND()> managerWindow;
     platform::windows::MinimizeAnimationScope animationScope;
+    std::function<bool(HWND, POINT, const std::wstring&, platform::windows::DockShellMenuOptions, HWND, UINT_PTR)> shellContextMenu;
+    std::function<UINT(UINT, INPUT*, int)> sendStartInput;
+    std::function<void(POINT)> openNotificationAreaForTest;
 };
 // The Dock bar and its launchpad: pinned and running programs, the Lume
 // manager, and a searchable grid of desktop items plus user-added paths.

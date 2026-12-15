@@ -1,11 +1,13 @@
 import {escapeHTML as h,toggle} from './dom.js';
 import {settingsFrame,settingsSelect,syncSettingsSelect,settingsReset,settingsColor,syncSettingsColor,settingsGroup} from './settings-frame.js';
+import {settingsWidgetSize,syncWidgetSize} from './settings-range.js';
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 // 样式一 is a 400×190 strip by default; the other two are 190×190 squares by default.
 export const countdownStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')],['3',t('样式三','Style 3')]];
+const countdownDefaultWidth=style=>style==='1'?400:190;
 export const countdownPresets=()=>[['springFestival',t('春节','Spring Festival')],['newYear',t('元旦','New Year’s Day')],['labourDay',t('劳动节','Labour Day')],
   ['dragonBoat',t('端午节','Dragon Boat Festival')],['midAutumn',t('中秋节','Mid-Autumn Festival')],['nationalDay',t('国庆节','National Day')],
   ['christmas',t('圣诞节','Christmas')],['custom',t('自定义','Custom')]];
@@ -48,6 +50,7 @@ const custom=p=>p.preset==='custom';
 export function countdownPage(state,tab='settings'){
   const description=t('在桌面倒数到一个日子，或者从一个日子起正数：节日、生日、纪念日、截止日。','Count down to a day on your desktop, or up from one: a holiday, a birthday, an anniversary, a deadline.');
   const disabled=state.countdownStatus==='saving',p=state.countdown;
+  const defaultWidth=countdownDefaultWidth(p.style||'1');
   const body=tab==='settings'?
     settingsGroup(
       `<div class="setting-row"><label data-countdown-summary>${h(countdownSummary(p))}</label><div class="clock-position"><button type="button" class="settings-reset-button clock-position-button" data-action="countdown-edit" ${disabled?'disabled':''}><span class="settings-reset-button__label">${t('编辑标题和日期','Edit title and date')}</span></button></div></div>`+
@@ -58,6 +61,7 @@ export function countdownPage(state,tab='settings'){
       t('事件','Event'))+
     settingsGroup(
       `<div class="setting-row"><label for="countdown-style">${t('倒数日样式','Style')}</label>${settingsSelect('countdown-style',t('倒数日样式','Style'),p.style||'1',countdownStyles(),disabled)}</div>`+
+      `<div class="setting-row">${settingsWidgetSize('countdown-size',p.width??defaultWidth,defaultWidth,disabled,'countdown')}</div>`+
       settingsColor('countdown-color',t('文字颜色','Text color'),p.color,disabled)+
       settingsColor('countdown-accent',t('强调色','Accent color'),p.accent,disabled)+
       `<div class="setting-row"><label for="countdown-material">${t('材质设置','Material')}</label>${settingsSelect('countdown-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,
@@ -88,6 +92,8 @@ export function syncCountdownControls(root,state){
   syncSettingsSelect(root,'countdown-preset',p.preset,countdownPresets(),disabled);
   syncSettingsSelect(root,'countdown-mode',p.mode,modes(),disabled);
   syncSettingsSelect(root,'countdown-style',p.style||'1',countdownStyles(),disabled);
+  const defaultWidth=countdownDefaultWidth(p.style||'1');
+  syncWidgetSize(root,'countdown-size',p.width??defaultWidth,defaultWidth,disabled);
   syncSettingsSelect(root,'countdown-material',p.material,materials(),disabled);
   syncSettingsColor(root,'countdown-color',p.color,disabled);
   syncSettingsColor(root,'countdown-accent',p.accent,disabled);

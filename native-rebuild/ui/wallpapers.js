@@ -243,6 +243,11 @@ export function wallpaperBytes(value) {
   return `${Math.max(1,Math.round(value/1024))} KB`;
 }
 
+export function wallpaperDownloadActive(state) {
+  return !["loading","unavailable"].includes(state.wallpaperStatus) &&
+    state.wallpaper.status==="busy" && state.wallpaper.download.status==="running";
+}
+
 export function wallpaperNotice(state) {
   const wallpaper=state.wallpaper;
   if (state.wallpaperStatus === "unavailable") return t("宿主未连接，壁纸操作不可用","Host disconnected. Wallpaper operations are unavailable.");
@@ -278,6 +283,7 @@ export function wallpaperError(error) {
   if (category) return `${category[1]==="video"?t("动态壁纸：","Dynamic wallpapers: "):t("静态壁纸：","Static wallpapers: ")}${wallpaperError(error.slice(category[0].length))}`;
   const messages={
     "WALLPAPER_DOWNLOAD_QUOTA":t("今日下载额度已用尽","Today's download quota is used up"),
+    "WALLPAPER_DOWNLOAD_QUEUE_FULL":t("等待下载的壁纸太多，请稍后再试","Too many wallpapers are waiting to download. Try again shortly."),
     "WALLPAPER_DOWNLOAD_AUTHORIZATION":t("下载额度校验失败，请检查网络后重试","Could not verify the download allowance. Check your connection and retry."),
     "WALLPAPER_CATALOG_OFFLINE":t("暂时无法更新官方目录，正在显示已缓存的壁纸","Cannot update the official catalog. Showing cached wallpapers."),
     "WALLPAPER_CATALOG_CACHE_SAVE":t("官方目录已更新，但本地缓存保存失败","The official catalog was updated, but its local cache could not be saved."),

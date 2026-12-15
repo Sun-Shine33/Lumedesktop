@@ -323,6 +323,7 @@ int RunCase(bool corruptQueue) {
             throw std::runtime_error("could not create isolated corrupt queue");
         DesktopApplicationOptions options;
         options.verification = true;
+        options.verificationBuiltInMusic = true;
         options.startHidden = true;
         options.clockPreferencesPath = (root / "clock.json").u8string();
         options.calendarPreferencesPath = (root / "calendar.json").u8string();

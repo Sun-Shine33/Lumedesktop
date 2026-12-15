@@ -22,7 +22,11 @@ struct City {
     const char* name;
     double latitude, longitude;
 };
-const std::array<City, 8>& Cities();
+const std::array<City, 9>& Cities();
+// The page command carries a transient index. Preferences always store the stable ID.
+constexpr std::size_t SearchCityCapacity = 8192;
+std::optional<std::size_t> SearchCityIndex(std::string_view id) noexcept;
+std::optional<std::string> SearchCityId(std::size_t index);
 bool ValidCity(std::string_view);
 std::optional<Location> NamedLocation(std::string_view);
 bool ValidLocation(const Location&);
@@ -55,6 +59,7 @@ struct Snapshot {
     bool isDay = true, remainingDay = false;
     std::vector<ForecastHour> hourly;
     std::vector<ForecastDay> forecast;
+    bool approximateLocation = false;
 };
 // A platform timezone port, never the computer's implicit local timezone.
 // Input is UTC milliseconds, output is YYYY-MM-DDTHH:mm in the requested IANA zone.

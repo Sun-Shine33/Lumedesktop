@@ -74,6 +74,8 @@ struct DesktopApplicationOptions {
     // Test-only; ignored unless verification is enabled.
     std::function<bool()> verificationReminderAllowed;
     bool verification=false;
+    // Keep the retired player available only to its isolated legacy fixtures.
+    bool verificationBuiltInMusic=false;
     std::wstring readyScript;
     std::function<void(const std::wstring&)> onMessage;
 };

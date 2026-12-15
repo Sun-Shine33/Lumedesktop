@@ -31,6 +31,47 @@ test('upstream normalization and the facade retain membership markers and normal
     }
 });
 
+test('NetEase tries the legacy lyric route once after a successful empty response', async () => {
+    installProviderEnvironment({ platform: 'win32', getNeteasePort: async () => 12345 });
+    const originalFetch = globalThis.fetch;
+    const lyricCalls = [];
+    globalThis.fetch = async url => {
+        const address = new URL(url);
+        const id = address.searchParams.get('id');
+        if (address.pathname === '/register/anonimous') {
+            return new Response(JSON.stringify({ cookie: 'fixture-anonymous=1' }));
+        }
+        if (address.pathname.includes('/chorus')) return new Response(JSON.stringify({ code: 200, chorus: [] }));
+        lyricCalls.push(address.pathname);
+        if (address.pathname === '/lyric' && id === '4') throw new Error('offline fallback');
+        const data = address.pathname === '/lyric' || id === '2'
+            ? { code: 200, lrc: { lyric: '[00:01.00]Fixture lyric' } }
+            : id === '3' ? { code: 200, nolyric: true }
+                : id === '5' ? { code: 403 }
+                    : { code: 200, lrc: { lyric: '' } };
+        return new Response(JSON.stringify(data));
+    };
+    try {
+        const { providers } = require('../../dist/providers.cjs');
+        const netease = providers.netease;
+        for (const [id, recovered, routes] of [
+            [1, true, ['/lyric/new', '/lyric']],
+            [2, true, ['/lyric/new']],
+            [3, false, ['/lyric/new']],
+            [4, false, ['/lyric/new', '/lyric']],
+            [5, false, ['/lyric/new']],
+        ]) {
+            lyricCalls.length = 0;
+            const song = netease.normalizeSong({ id, name: 'Lyric fixture', ar: [], al: { id: 1, name: 'Fixture' } });
+            const result = await netease.lyrics.getLyrics(song);
+            assert.equal(result.lyrics?.lines[0]?.fullText, recovered ? 'Fixture lyric' : undefined);
+            assert.deepEqual(lyricCalls, routes);
+        }
+    } finally {
+        globalThis.fetch = originalFetch;
+    }
+});
+
 test('the built four-provider bundle executes Folia login, audio and lyric adapters', async () => {
     const calls = [];
     const qishuiSong = { base_info: { id: '9876543210123456789', name: 'Qishui fixture', duration_ms: 10000 },

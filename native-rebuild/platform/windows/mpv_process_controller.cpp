@@ -1,4 +1,5 @@
 #include "platform/windows/mpv_process_controller.h"
+#include "platform/windows/display_monitors.h"
 #include "platform/windows/text_util.h"
 #include "platform/windows/diagnostics/runtime_log.h"
 
@@ -13,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cctype>
+#include <cstdint>
 #include <cwctype>
 #include <filesystem>
 #include <map>
@@ -28,9 +30,10 @@ using Json = nlohmann::json;
 constexpr wchar_t kHostClass[] = L"Lume.Native.WallpaperHost";
 constexpr DWORD kStartupTimeout = 10000;
 constexpr DWORD kCommandTimeout = 1200;
-constexpr DWORD kBalancedTimeout = 2400;
+constexpr DWORD kVideoPresentationTimeout = 1500;
+constexpr DWORD kVideoProgressRequestTimeout = 100;
+constexpr double kVideoPresentationProgress = 0.12;
 constexpr ULONGLONG kPlaybackStallMs = 12000;
-constexpr std::array<const char*, 4> kSamplingOptions = {"scale", "cscale", "dscale", "tscale"};
 constexpr std::size_t kMaxReplyBytes = 65536;
 
 class Handle {
@@ -291,18 +294,6 @@ bool AllowedMediaExtension(const std::string& value) {
         extension == ".bmp" || extension == ".gif" || extension == ".webp";
 }
 
-std::uint64_t DisplayId(const std::wstring& name) {
-    std::uint64_t hash = 14695981039346656037ull;
-    for (const auto character : name) {
-        const auto value = static_cast<std::uint16_t>(std::towupper(character));
-        hash ^= value & 0xffu;
-        hash *= 1099511628211ull;
-        hash ^= value >> 8u;
-        hash *= 1099511628211ull;
-    }
-    return hash == 0 ? 1 : hash;
-}
-
 struct Player {
     Handle process;
     Handle job;
@@ -376,20 +367,10 @@ bool IsExpectedWindowParent(HWND window) {
 
 std::vector<MpvDisplay> EnumerateMpvDisplays() {
     std::vector<MpvDisplay> displays;
-    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM context) -> BOOL {
-        MONITORINFOEXW info{};
-        info.cbSize = sizeof(info);
-        if (GetMonitorInfoW(monitor, &info)) {
-            auto& values = *reinterpret_cast<std::vector<MpvDisplay>*>(context);
-            const std::wstring name(info.szDevice);
-            values.push_back({DisplayId(name), name, info.rcMonitor,
-                              (info.dwFlags & MONITORINFOF_PRIMARY) != 0});
-        }
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&displays));
-    std::sort(displays.begin(), displays.end(), [](const MpvDisplay& a, const MpvDisplay& b) {
-        return a.primary != b.primary ? a.primary : a.id < b.id;
-    });
+    for (const auto& monitor : ConnectedDisplayMonitors()) {
+        displays.push_back({monitor.id, monitor.device, monitor.bounds, monitor.primary,
+                            monitor.legacyId, !monitor.identity.empty()});
+    }
     return displays;
 }
 
@@ -403,7 +384,6 @@ struct MpvProcessController::Impl {
     std::uint64_t nextRequest = 0;
     std::map<std::uint64_t, std::unique_ptr<Player>> players;
     std::string error;
-    bool balancedMode = false;
     bool rollingBack = false;
 
     bool Fail(const char* value) { error = value; return false; }
@@ -606,8 +586,29 @@ struct MpvProcessController::Impl {
                           (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)))
             return Fail("MPV_DESKTOP_ATTACH_FAILED");
         if (desktop.raised && desktop.shellView) {
-            if(GetWindow(player.host,GW_HWNDPREV)!=desktop.shellView)SetWindowPos(player.host, desktop.shellView, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            // Every display shares the same Explorer shell view. Keep Lume's
+            // hosts in one stable sibling chain below it instead of making
+            // each host individually adjacent to the shell view on every poll.
+            std::vector<std::pair<std::uint64_t, HWND>> desktopHosts;
+            bool currentHostIncluded = false;
+            for (const auto& [id, existing] : players) {
+                const auto host = id == display.id ? player.host : existing->host;
+                if (!OwnedWindow(host) || GetParent(host) != desktop.parent) continue;
+                desktopHosts.emplace_back(id, host);
+                currentHostIncluded = currentHostIncluded || id == display.id;
+            }
+            if (!currentHostIncluded) desktopHosts.emplace_back(display.id, player.host);
+            std::sort(desktopHosts.begin(), desktopHosts.end(), [](const auto& left, const auto& right) {
+                return left.first < right.first;
+            });
+            HWND insertAfter = desktop.shellView;
+            for (const auto& [id, host] : desktopHosts) {
+                if (GetWindow(host, GW_HWNDPREV) != insertAfter &&
+                    !SetWindowPos(host, insertAfter, 0, 0, 0, 0,
+                                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
+                    return Fail("MPV_DESKTOP_ATTACH_FAILED");
+                insertAfter = host;
+            }
             if (desktop.worker&&GetWindow(desktop.worker,GW_HWNDNEXT)) SetWindowPos(desktop.worker, HWND_BOTTOM, 0, 0, 0, 0,
                                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
@@ -730,7 +731,10 @@ struct MpvProcessController::Impl {
             player.Running() ? "MPV_IPC_CONNECT_TIMEOUT" : "MPV_PROCESS_EXITED");
     }
 
-    bool Ready(Player& player, const std::string& media, ULONGLONG deadline) {
+    bool Ready(Player& player, const std::string& media, ULONGLONG deadline,
+               bool requireVideoProgress) {
+        const auto presentationDeadline = (std::min)(deadline,
+            GetTickCount64() + kVideoPresentationTimeout);
         while (GetTickCount64() < deadline && player.Running() && !Cancelled()) {
             Json path;
             Json frame;
@@ -740,9 +744,31 @@ struct MpvProcessController::Impl {
                 Request(player, Json::array({"get_property", "video-frame-info"}), &frame,
                         (std::min)(deadline, GetTickCount64() + kCommandTimeout)) &&
                 player.loaded && frame.is_object() && !frame.empty()) {
-                PumpHostMessages(player.host);
-                error.clear();
-                return true;
+                if (requireVideoProgress) {
+                    Json position;
+                    const auto queryDeadline = (std::min)(presentationDeadline,
+                        GetTickCount64() + kVideoProgressRequestTimeout);
+                    if (!Request(player, Json::array({"get_property", "time-pos"}), &position,
+                                 queryDeadline)) {
+                        if (error != "MPV_IPC_TIMEOUT") return false;
+                        if (GetTickCount64() >= presentationDeadline)
+                            return Fail("MPV_FIRST_PRESENTATION_STALLED");
+                        error.clear();
+                        continue;
+                    }
+                    if (position.is_number() &&
+                        position.get<double>() >= kVideoPresentationProgress) {
+                        PumpHostMessages(player.host);
+                        error.clear();
+                        return true;
+                    }
+                    if (GetTickCount64() >= presentationDeadline)
+                        return Fail("MPV_FIRST_PRESENTATION_STALLED");
+                } else {
+                    PumpHostMessages(player.host);
+                    error.clear();
+                    return true;
+                }
             }
             if (error == "MPV_IPC_TIMEOUT" || error == "MPV_IPC_DISCONNECTED" ||
                 error == "MPV_PROCESS_EXITED" || error == "MPV_IPC_INVALID_REPLY" ||
@@ -753,7 +779,7 @@ struct MpvProcessController::Impl {
             player.Running() ? "MPV_FIRST_FRAME_TIMEOUT" : "MPV_PROCESS_EXITED");
     }
 
-    bool Load(Player& player, const std::string& media) {
+    bool Load(Player& player, const std::string& media, bool requireVideoProgress = false) {
         const auto deadline = GetTickCount64() + kStartupTimeout;
         player.loaded = false;
         player.ResetProgress();
@@ -763,7 +789,7 @@ struct MpvProcessController::Impl {
         const auto& target = piped.empty() ? media : piped;
         if (!Request(player, Json::array({"loadfile", target, "replace"}), nullptr,
                      (std::min)(deadline, GetTickCount64() + kCommandTimeout))) return false;
-        return Ready(player, target, deadline);
+        return Ready(player, target, deadline, requireVideoProgress && IsVideoMedia(media));
     }
 
     bool SwitchMedia(Player& player, const std::string& media,
@@ -773,15 +799,9 @@ struct MpvProcessController::Impl {
         const auto previousVideoMedia = player.videoMedia;
         const auto previousPaused = player.paused;
         const bool videoMedia = IsVideoMedia(media);
-        const bool mediaKindChanged = player.videoMedia != videoMedia;
-        if ((!mediaKindChanged || !player.videoMedia ||
-             ConfigureBalancedFilter(player, false, GetTickCount64() + kCommandTimeout)) &&
-            Load(player, media)) {
+        if (Load(player, media)) {
             player.videoMedia = videoMedia;
-            if ((!mediaKindChanged ||
-                 ConfigureBalancedFilter(player, balancedMode && videoMedia,
-                                         GetTickCount64() + kCommandTimeout)) &&
-                Pause(player, previousPaused)) {
+            if (Pause(player, previousPaused)) {
                 player.media = media;
                 return true;
             }
@@ -794,17 +814,10 @@ struct MpvProcessController::Impl {
         if (!Cancelled()) {
             // Ready must evaluate restoration, not the previous switch failure.
             error.clear();
-            // A timed-out filter write can arrive late. Drain it and remove the
-            // filter before loading the old image, then restore the old policy.
-            previousMediaPreserved =
-                ConfigureBalancedFilter(player, false, GetTickCount64() + kCommandTimeout) &&
-                Load(player, previousMedia);
+            previousMediaPreserved = Load(player, previousMedia);
             if (previousMediaPreserved) {
                 player.videoMedia = previousVideoMedia;
-                previousMediaPreserved =
-                    ConfigureBalancedFilter(player, balancedMode && previousVideoMedia,
-                                            GetTickCount64() + kCommandTimeout) &&
-                    Pause(player, previousPaused);
+                previousMediaPreserved = Pause(player, previousPaused);
             }
         }
         error = failure;
@@ -837,109 +850,10 @@ struct MpvProcessController::Impl {
         return true;
     }
 
-    struct BalancedState {
-        Player* player = nullptr;
-        bool filtered = false;
-        std::array<std::string, 4> sampling;
-    };
-
-    bool BalancedRequest(Player& player, const Json& command, Json* data, ULONGLONG deadline) {
-        if (GetTickCount64() >= deadline) return Fail("MPV_IPC_TIMEOUT");
-        return Request(player, command, data, (std::min)(deadline, GetTickCount64() + kCommandTimeout));
-    }
-
-    bool BalancedFilter(Player& player, bool& present, ULONGLONG deadline) {
-        Json filters;
-        if (!BalancedRequest(player, Json::array({"get_property", "vf"}), &filters, deadline)) return false;
-        if (!filters.is_array()) return Fail("MPV_IPC_INVALID_REPLY");
-        present = false;
-        for (const auto& filter : filters) {
-            if (!filter.is_object()) return Fail("MPV_IPC_INVALID_REPLY");
-            const auto label = filter.find("label");
-            if (label != filter.end() && label->is_string() && *label == "lume-balanced") {
-                if (present) return Fail("MPV_BALANCED_FILTER_INVALID");
-                present = true;
-            }
-        }
-        return true;
-    }
-
-    bool ConfigureBalancedFilter(Player& player, bool enabled, ULONGLONG deadline) {
-        bool present = false;
-        if (!BalancedFilter(player, present, deadline)) return false;
-        if (present &&
-            !BalancedRequest(player, Json::array({"vf", "remove", "@lume-balanced"}), nullptr, deadline))
-            return false;
-        const bool shouldBePresent = enabled && player.videoMedia;
-        if (shouldBePresent &&
-            !BalancedRequest(player, Json::array({"vf", "add", "@lume-balanced:fps=30"}), nullptr, deadline))
-            return false;
-        bool actual = false;
-        return BalancedFilter(player, actual, deadline) &&
-            (actual == shouldBePresent || Fail("MPV_BALANCED_FILTER_INVALID"));
-    }
-
-    bool ApplyBalanced(const BalancedState& state, ULONGLONG deadline) {
-        auto& player = *state.player;
-        if (!ConfigureBalancedFilter(player, state.filtered, deadline)) return false;
-        for (std::size_t index = 0; index < kSamplingOptions.size(); ++index)
-            if (!BalancedRequest(player, Json::array({"set", kSamplingOptions[index], state.sampling[index]}),
-                                 nullptr, deadline)) return false;
-        return true;
-    }
-
     bool SetBalancedMode(bool enabled) {
         error.clear();
-        if (!CheckThread() || !CheckCancellation()) return false;
-        if (balancedMode == enabled) return true;
-        const auto deadline = GetTickCount64() + kBalancedTimeout;
-        std::vector<BalancedState> previous;
-        std::size_t changed = 0;
-        bool success = false;
-        try {
-            // Snapshot every display before writing, including its actual
-            // samplers, so partial failures do not replace unrelated options.
-            for (auto& item : players) {
-                if (!item.second->Running()) continue;
-                BalancedState state; state.player = item.second.get();
-                if (!BalancedFilter(*state.player, state.filtered, deadline)) return false;
-                for (std::size_t index = 0; index < kSamplingOptions.size(); ++index) {
-                    Json value;
-                    if (!BalancedRequest(*state.player, Json::array({"get_property", kSamplingOptions[index]}),
-                                         &value, deadline)) return false;
-                    if (!value.is_string()) return Fail("MPV_IPC_INVALID_REPLY");
-                    state.sampling[index] = value.get<std::string>();
-                }
-                previous.push_back(std::move(state));
-            }
-            success = true;
-            for (const auto& state : previous) {
-                BalancedState next = state;
-                next.filtered = enabled && state.player->videoMedia;
-                next.sampling = {"bilinear", "bilinear", enabled ? "bilinear" : "mitchell",
-                                 enabled ? "linear" : "oversample"};
-                ++changed; // The failing display may already have accepted some commands.
-                if (!ApplyBalanced(next, deadline)) { success = false; break; }
-            }
-            success = success && CheckCancellation();
-        } catch (...) {
-            success = false;
-            Fail("MPV_BALANCED_FAILED");
-        }
-        if (success) { balancedMode = enabled; return true; }
-        const auto failure = error;
-        const auto rollbackDeadline = GetTickCount64() + kBalancedTimeout;
-        // Shutdown cancellation must not suppress the compensating writes.
-        rollingBack = true;
-        while (changed) {
-            auto& state = previous[--changed];
-            bool restored = false;
-            try { restored = ApplyBalanced(state, rollbackDeadline); } catch (...) {}
-            if (!restored) StopPlayer(*state.player, true);
-        }
-        rollingBack = false;
-        error = failure;
-        return false;
+        (void)enabled;
+        return CheckThread() && CheckCancellation();
     }
 
     bool ResolveMedia(const std::string& path, std::string& media, bool& localVideo) {
@@ -1053,11 +967,10 @@ struct MpvProcessController::Impl {
             L"--wid=" + std::to_wstring(reinterpret_cast<std::uintptr_t>(player.host))
         };
         if (localVideo) arguments.push_back(L"--d3d11va-zero-copy=yes");
-        if (balancedMode && player.videoMedia) arguments.push_back(L"--vf-add=@lume-balanced:fps=30");
         arguments.push_back(L"--scale=bilinear");
         arguments.push_back(L"--cscale=bilinear");
-        arguments.push_back(balancedMode ? L"--dscale=bilinear" : L"--dscale=mitchell");
-        arguments.push_back(balancedMode ? L"--tscale=linear" : L"--tscale=oversample");
+        arguments.push_back(L"--dscale=mitchell");
+        arguments.push_back(L"--tscale=oversample");
         auto commandLine = QuoteArgument(program.wstring());
         for (const auto& argument : arguments) commandLine += L" " + QuoteArgument(argument);
         if (commandLine.size() >= 32767) return Fail("MPV_COMMAND_LINE_TOO_LONG");
@@ -1081,7 +994,7 @@ struct MpvProcessController::Impl {
         if (ResumeThread(thread.Get()) == static_cast<DWORD>(-1))
             return Fail("MPV_PROCESS_RESUME_FAILED");
         if (!Connect(player, GetTickCount64() + kStartupTimeout)) return false;
-        if (!Load(player, media)) return false;
+        if (!Load(player, media, true)) return false;
         player.media = media;
         diag::Log("wallpaper","first-frame-ready pid="+std::to_string(player.processId)+
             " elapsedMs="+std::to_string(GetTickCount64()-startedAt)+
@@ -1450,6 +1363,14 @@ std::string MpvProcessController::PlaybackDiagnostics(std::uint64_t id) {
             line << ' ' << property << '=' << name;
         }
         if (GetTickCount64() >= deadline) break;
+    }
+    // These counters can distinguish decode/render losses from a desktop
+    // compositor flash. Share the existing heartbeat deadline with them.
+    for (const auto* property : {"frame-drop-count", "decoder-frame-drop-count"}) {
+        if (GetTickCount64() >= deadline) break;
+        Json value;
+        if (impl_->Request(player, Json::array({"get_property", property}), &value, deadline) &&
+            value.is_number_integer()) line << ' ' << property << '=' << value;
     }
     if (player.position) line << " time=" << std::setprecision(3) << *player.position;
     line << " pause=" << (player.paused ? "true" : "false");

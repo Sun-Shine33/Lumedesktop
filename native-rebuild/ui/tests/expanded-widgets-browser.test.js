@@ -29,7 +29,7 @@ function fixture({language}){
       if(window.expandedFixture.sendFails&&typeof command==='string'&&command.startsWith('v1|dynamicIsland|'))throw Error('simulated unavailable bridge');
       commands.push(command);
       if(command==='v1|ready')queueMicrotask(()=>{
-        emit({version:1,type:'app-settings-state',revision:1,language,balancedMode:true,autostart:false,
+        emit({version:1,type:'app-settings-state',revision:1,language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,
           busy:false,error:'',update:{status:'idle',version:'',progress:0}});
         emit(current);window.expandedFixture.navigate();
       });

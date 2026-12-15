@@ -40,8 +40,9 @@ test('component selections keep exact command keys and numeric conversions',()=>
   const before=f.commands.length;
   assert.equal(f.controller.select('dynamicIsland-layer','unknown'),true);
   assert.equal(f.controller.select('wallpaper-kind','image'),false);
-  assert.equal(f.controller.select('weather-city','shanghai'),false);
   assert.equal(f.commands.length,before);
+  assert.equal(f.controller.select('weather-city','shanghai'),true);
+  assert.deepEqual(f.commands.at(-1),['weather','city','shanghai']);
 });
 
 test('component buttons toggle the current confirmed property and preserve special command names',()=>{
@@ -59,6 +60,7 @@ test('component buttons toggle the current confirmed property and preserve speci
   for(const [scope,action,key,property] of [
     ['dock','reflection','reflection','reflection'],['dock','show-running','showRunning','showRunning'],
     ['dock','system-tray','systemTray','systemTray'],
+    ['dock','show-notification-area','showNotificationArea','showNotificationArea'],
     ['icons','autoHide','autoHide','enableAutoHide'],['icons','restoreOnInput','restoreOnInput','showIconsOnAnyInput'],
     ['taskbar','transparent','transparent','transparentTaskbar'],['taskbar','autoHide','autoHide','autoHideTaskbar'],
     ...['restore','launch','multiMonitor','unhideTaskbar'].map(key=>['minimize',key,key,key]),

@@ -23,7 +23,10 @@ void TimeAndCities() {
     Expect(ParseUtc("2024-02-29T00:00:00Z").has_value(), "leap day accepted");
     Expect(!FormatOffset(std::numeric_limits<Millis>::max(), 480), "time overflow rejected");
     Expect(!ParseLocalMinute("2026-09-17T03:35", 1441), "invalid timezone offset rejected");
-    Expect(Cities().size() == 8 && ValidCity("auto") && !ValidCity("fake"), "original city contract");
+    const auto zhengzhou = NamedLocation("zhengzhou");
+    Expect(Cities().size() == 9 && ValidCity("auto") && !ValidCity("fake") &&
+        zhengzhou && zhengzhou->name == u8"郑州" && zhengzhou->timezone == "Asia/Shanghai",
+        "fixed city list includes Zhengzhou in the correct timezone");
     const auto city = NamedLocation("beijing");
     Expect(city && city->name == u8"北京" && city->latitude == 39.9042 &&
         city->timezone == "Asia/Shanghai", "named city coordinates and zone");

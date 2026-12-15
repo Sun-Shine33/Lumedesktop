@@ -6,7 +6,6 @@
 #include <atomic>
 #include <cwchar>
 #include <cwctype>
-#include <fstream>
 #include <limits>
 #include <optional>
 #include <thread>
@@ -54,11 +53,20 @@ TaskbarCoreDiagnostics ReadTaskbarCoreDiagnostics(const std::filesystem::path& p
             const auto attributes = GetFileAttributesW(component.c_str());
             if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return result;
         }
-        std::error_code error;
-        const auto size = std::filesystem::file_size(path, error);
-        if (error || size == 0 || size > 65536) return result;
-        WIN32_FILE_ATTRIBUTE_DATA info{};
-        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) return result;
+        // Match the core's in-place writer. Denying write sharing for this
+        // handle keeps its size, timestamp and contents from changing during
+        // a read. A busy report remains pending until the next poll.
+        const auto file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return result;
+        struct ReportHandle {
+            HANDLE value;
+            ~ReportHandle() { CloseHandle(value); }
+        } report{file};
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!GetFileInformationByHandle(file, &info) ||
+            (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+            info.nFileSizeHigh || !info.nFileSizeLow || info.nFileSizeLow > 65536) return result;
         FILETIME now{}; GetSystemTimeAsFileTime(&now);
         const auto ticks = [](FILETIME value) {
             return (static_cast<std::uint64_t>(value.dwHighDateTime) << 32) | value.dwLowDateTime;
@@ -67,9 +75,10 @@ TaskbarCoreDiagnostics ReadTaskbarCoreDiagnostics(const std::filesystem::path& p
         if (written > current + 10000000ULL || current > written + 50000000ULL) {
             result.transparency.stage = "core-report-stale"; return result;
         }
-        std::ifstream stream(path, std::ios::binary);
-        std::string bytes(static_cast<std::size_t>(size), '\0');
-        if (!stream.read(bytes.data(), static_cast<std::streamsize>(bytes.size()))) return result;
+        std::string bytes(info.nFileSizeLow, '\0');
+        DWORD read = 0;
+        if (!ReadFile(file, bytes.data(), info.nFileSizeLow, &read, nullptr) ||
+            read != info.nFileSizeLow) return result;
         const auto json = nlohmann::json::parse(bytes, nullptr, false);
         if (!json.is_object()) return result;
         const auto integer = [&](const char* key, std::uint64_t maximum) -> std::optional<std::uint64_t> {

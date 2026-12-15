@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <vector>
 
 using namespace lume::platform::windows;
@@ -59,11 +60,35 @@ void CheckCoreProtocolProbe(const std::filesystem::path& directory, const std::f
     DWORD code = 1; const bool readCode = ended && GetExitCodeProcess(child.hProcess, &code);
     const auto pid = child.dwProcessId; CloseHandle(job); CloseHandle(child.hProcess);
     Check(readCode && code == 0, "safe core probe exits successfully without Explorer integration");
-    std::ifstream input(report, std::ios::binary); nlohmann::json status;
-    try { input >> status; } catch (...) { Check(false, "safe probe writes complete JSON"); }
+    std::ifstream input(report, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    const auto status = nlohmann::json::parse(bytes, nullptr, false);
     Check(status.is_object() && status.value("schemaVersion", 0) == 1 && status.value("pid", DWORD{}) == pid &&
           status.value("stage", "") == "protocol-probe" && status.value("effectStatus", "") == "inactive" &&
           !status.value("serviceReady", true), "real core early CLI/status protocol is intact");
+}
+void CheckHeartbeatFileIdentity(const std::filesystem::path& directory, const std::filesystem::path& report) {
+    const auto identity = [&] {
+        const auto current = CreateFileW(report.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        Check(current != INVALID_HANDLE_VALUE, "reopen real core heartbeat");
+        BY_HANDLE_FILE_INFORMATION info{};
+        Check(GetFileInformationByHandle(current, &info) != FALSE, "capture heartbeat identity");
+        CloseHandle(current);
+        return info;
+    };
+    CheckCoreProtocolProbe(directory, report);
+    const auto before = identity();
+    // The next, shorter JSON must remove the old tail. Close all test handles
+    // between probes so replacement would succeed and be detected by file ID.
+    { std::ofstream previous(report, std::ios::binary | std::ios::app); previous << std::string(8192, 'x'); }
+    for (int iteration = 0; iteration < 8; ++iteration) {
+        CheckCoreProtocolProbe(directory, report);
+        const auto after = identity();
+        Check(before.dwVolumeSerialNumber == after.dwVolumeSerialNumber &&
+              before.nFileIndexHigh == after.nFileIndexHigh && before.nFileIndexLow == after.nFileIndexLow,
+              "real core heartbeats preserve the same file without replacement or deletion");
+    }
 }
 }
 int main(int count, char** args) {
@@ -120,10 +145,10 @@ int main(int count, char** args) {
           "ARM64 dependency closure does not include an unused runtime");
 #if defined(_M_ARM64) || defined(__aarch64__)
     CheckRuntimeLoader(arm64Executable.parent_path());
-    CheckCoreProtocolProbe(arm64Executable.parent_path(), root / L"probe.json");
+    CheckHeartbeatFileIdentity(arm64Executable.parent_path(), root / L"probe.json");
 #else
     CheckRuntimeLoader(executable.parent_path());
-    CheckCoreProtocolProbe(executable.parent_path(), root / L"probe.json");
+    CheckHeartbeatFileIdentity(executable.parent_path(), root / L"probe.json");
 #endif
     const auto broken = root / L"broken"; fs::create_directory(broken);
     { std::ofstream manifest(broken / L"SHA256SUMS.txt"); manifest << "untrusted"; }

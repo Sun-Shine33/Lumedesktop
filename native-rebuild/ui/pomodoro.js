@@ -1,12 +1,13 @@
 import {escapeHTML as h,toggle} from './dom.js';
 import {settingsFrame,settingsSelect,syncSettingsSelect,settingsReset,settingsColor,syncSettingsColor,settingsGroup} from './settings-frame.js';
-import {settingsRange,syncSettingsRange} from './settings-range.js';
+import {settingsRange,syncSettingsRange,settingsWidgetSize,syncWidgetSize} from './settings-range.js';
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 
-const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['none',t('无材质','No material')]];
+const materials=()=>[['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')],['none',t('无材质','No material')]];
 // 样式一 is a 400×190 strip by default, 样式二 a 190×190 square by default.
 export const pomodoroStyles=()=>[['1',t('样式一','Style 1')],['2',t('样式二','Style 2')]];
+const pomodoroDefaultWidth=style=>style==='2'?190:400;
 const ranges=[['focus',()=>t('专注时长','Focus'),1,120,()=>t(' 分钟',' min')],['shortBreak',()=>t('短休息','Short break'),1,60,()=>t(' 分钟',' min')],
   ['longBreak',()=>t('长休息','Long break'),1,60,()=>t(' 分钟',' min')],['rounds',()=>t('长休息前的专注次数','Focus sessions before a long break'),2,8,()=>t(' 轮',' rounds')]];
 const phaseName=phase=>phase==='focus'?t('专注','Focus'):phase==='shortBreak'?t('短休息','Short break'):t('长休息','Long break');
@@ -42,6 +43,7 @@ const toggleLabel=p=>p.timing?t('暂停','Pause'):t('开始','Start');
 export function pomodoroPage(state,tab='settings'){
   const description=t('在桌面用番茄工作法计时：专注一段，休息一段，几轮之后长休息。','A tomato timer on your desktop: focus, take a short break, and a long break after a few rounds.');
   const disabled=state.pomodoroStatus==='saving',p=state.pomodoro,idle=disabled||!p.running;
+  const defaultWidth=pomodoroDefaultWidth(p.style||'1');
   const body=tab==='settings'?
     settingsGroup(
       `<div class="setting-row"><label data-pomodoro-summary>${h(pomodoroSummary(p))}</label><div class="clock-position">${timerButton('pomodoro-timer-toggle',toggleLabel(p),idle)}${timerButton('pomodoro-timer-skip',t('跳过这一段','Skip'),idle)}${timerButton('pomodoro-timer-restart',t('全部重置','Reset all'),idle)}</div></div>`,
@@ -54,6 +56,7 @@ export function pomodoroPage(state,tab='settings'){
       t('行为','Behaviour'))+
     settingsGroup(
       `<div class="setting-row"><label for="pomodoro-style">${t('番茄钟样式','Style')}</label>${settingsSelect('pomodoro-style',t('番茄钟样式','Style'),p.style||'1',pomodoroStyles(),disabled)}</div>`+
+      `<div class="setting-row">${settingsWidgetSize('pomodoro-size',p.width??defaultWidth,defaultWidth,disabled,'pomodoro')}</div>`+
       settingsColor('pomodoro-color',t('组件颜色','Component color'),p.color,disabled)+
       `<div class="setting-row"><label for="pomodoro-material">${t('材质设置','Material')}</label>${settingsSelect('pomodoro-material',t('材质设置','Material'),p.material,materials(),disabled)}</div>`,
       t('外观','Appearance'))+
@@ -83,6 +86,8 @@ export function syncPomodoroControls(root,state){
   }
   for(const [key,,min,max,unit] of ranges)syncSettingsRange(root,`pomodoro-${key}`,p[key],min,max,unit(),disabled);
   syncSettingsSelect(root,'pomodoro-style',p.style||'1',pomodoroStyles(),disabled);
+  const defaultWidth=pomodoroDefaultWidth(p.style||'1');
+  syncWidgetSize(root,'pomodoro-size',p.width??defaultWidth,defaultWidth,disabled);
   syncSettingsSelect(root,'pomodoro-material',p.material,materials(),disabled);
   syncSettingsColor(root,'pomodoro-color',p.color,disabled);
   const reset=root.querySelector('[data-action="pomodoro-reset"]');if(reset)reset.disabled=disabled;

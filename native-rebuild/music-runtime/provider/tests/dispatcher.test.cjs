@@ -70,3 +70,26 @@ test('a cancelled request waiting for initialization never opens a login flow', 
     assert.equal(started, 0);
     assert.equal(host.replies[0].id, 1);
 });
+
+test('Qishui playback keeps missing, protected and preview-only sources distinct without leaking reply details', async () => {
+    const protectedMessage = 'Qishui returned protected audio only; decryption is disabled';
+    const cases = [
+        ['qishui', 'resolve', 'not-playable', 'Qishui returned no player information', 'not-playable'],
+        ['qishui', 'resolve', 'unsupported', protectedMessage, 'protected-audio'],
+        ['qishui', 'resolve', 'preview-only', '', 'preview-only'],
+        ['qishui', 'resolve', 'unsupported', 'Unsupported quality', 'unsupported'],
+        ['qishui', 'playlist', 'unsupported', protectedMessage, 'unsupported'],
+        ['qq', 'resolve', 'unsupported', protectedMessage, 'unsupported'],
+    ];
+    let failure;
+    const host = harness({ online: async () => { throw failure; } });
+    host.send({ id: 1, action: 'init', params: { root: path.resolve('fixture-data') } });
+    await until(() => host.replies.length === 1);
+    for (const [index, [provider, action, code, message, expected]] of cases.entries()) {
+        const id = index + 2;
+        failure = Object.assign(new Error(message), { code, response: { token: 'sentinel-token' } });
+        host.send({ id, action: 'online', provider, params: { action } });
+        await until(() => host.replies.length === id);
+        assert.deepEqual(host.replies.at(-1), { id, ok: false, error: expected });
+    }
+});

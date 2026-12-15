@@ -1,6 +1,20 @@
 import {escapeHTML as h} from './dom.js';
+import {t} from './localization.js';
 
 const integer=(value,min,max)=>Number.isInteger(value)&&value>=min&&value<=max;
+export function widgetSizePercent(width,defaultWidth){
+  const measured=Number.isFinite(width)&&width>0&&Number.isFinite(defaultWidth)&&defaultWidth>0
+    ?Math.round(width/defaultWidth*100):100;
+  return Math.min(300,Math.max(50,measured));
+}
+export function settingsWidgetSize(id,width,defaultWidth,disabled,scope,min=50){
+  const value=Math.max(min,widgetSizePercent(width,defaultWidth));
+  return settingsRange(id,t('大小','Size'),value,min,300,'%',disabled,scope,'scale');
+}
+export function syncWidgetSize(root,id,width,defaultWidth,disabled,min=50){
+  const value=Math.max(min,widgetSizePercent(width,defaultWidth));
+  syncSettingsRange(root,id,value,min,300,'%',disabled);
+}
 export function settingsRange(id,label,value,min,max,unit,disabled,scope,key){
   const current=integer(value,min,max)?value:Math.min(max,Math.max(min,100));
   const marker=scope==='dock'?`data-dock-range="${id}"`:scope==='organizer'?'data-organizer-range':'';

@@ -76,7 +76,7 @@ function capacityFixture({language}) {
     postMessage(command){
       commands.push(command);
       if(command==='v1|ready')queueMicrotask(()=>{
-        emit({version:1,type:'app-settings-state',revision:1,language,balancedMode:true,autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}});
+        emit({version:1,type:'app-settings-state',revision:1,language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}});
         snapshot();organizerCapacityFixture.navigate();
       });
       else if(typeof command==='string'&&/^v1\|organizer\|(enabled|material|iconScale)\|/.test(command)){

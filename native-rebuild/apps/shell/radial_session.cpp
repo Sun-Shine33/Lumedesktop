@@ -2,6 +2,7 @@
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/radial/radial_shortcut.h"
 #include "platform/windows/radial/radial_window.h"
+#include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "platform/windows/screenshot/screenshot_editor.h"
 #include "vendor/nlohmann/json.hpp"
 #include <utility>
@@ -69,7 +70,7 @@ struct RadialSession::Impl {
     bool Running()const{return ready&&(options.verification||shortcut.Running());}
     std::wstring State(bool applied=false,bool saved=false)const{
         const auto text=nlohmann::json{{"version",1},{"type","radial-state"},{"enabled",prefs.enabled},
-            {"running",Running()},{"visible",window.Visible()},{"material",prefs.transparent?"none":prefs.frosted?"frosted-glass":"liquid-glass"},
+            {"running",Running()},{"visible",window.Visible()},{"material",prefs.transparent?"none":prefs.acrylic?"acrylic":prefs.frosted?"frosted-glass":"liquid-glass"},
             {"shortcutCode",prefs.shortcutCode},{"materialStatus",MaterialStatus(window.MaterialState())},
             {"loadStatus",load},{"error",error},{"result",applied?"applied":"snapshot"},{"saved",saved}}.dump();
         return std::wstring(text.begin(),text.end());
@@ -83,7 +84,7 @@ struct RadialSession::Impl {
         if(!options.verification&&!shortcut.Start(window.Handle(),value.shortcutCode,capturing))return false;
         shortcut.Configure(value.shortcutCode);ready=true;
         shortcut.Pause(capturing);
-        return window.Paint(value.frosted,value.transparent);
+        return window.Paint(value.frosted,value.transparent,value.acrylic);
     }
     bool Restore(){if(stopped)return false;applying=true;const bool ok=Runtime(prefs);applying=false;
         if(!ok){ready=false;shortcut.Stop();window.Stop();error="runtime";}return ok;}
@@ -109,7 +110,7 @@ struct RadialSession::Impl {
             if(window.Visible()){Hide();return;}
             POINT point{};
             if(Running()&&!capturing&&GetCursorPos(&point)&&Desktop(point)){
-                if(!window.Show(point,prefs.frosted,prefs.transparent)){error="runtime";Changed();}
+                if(!window.Show(point,prefs.frosted,prefs.transparent,prefs.acrylic)){error="runtime";Changed();}
             }
             return;
         }
@@ -130,15 +131,16 @@ struct RadialSession::Impl {
         }
         if(command==11||command==13){Hide();if(settings)settings(command==13);return;}
         const auto request=materialSelection;
-        if(request&&(command==7||command==8||command==9)){
+        if(request&&(command==7||command==8||command==9||command==LumeWidgetMenu::AcrylicCommand)){
             request(command==7?ui::PageCommand::RadialMaterialNone:
-                command==8?ui::PageCommand::RadialLiquidGlass:ui::PageCommand::RadialFrostedGlass,window.Handle());return;
+                command==8?ui::PageCommand::RadialLiquidGlass:command==LumeWidgetMenu::AcrylicCommand?ui::PageCommand::RadialAcrylic:ui::PageCommand::RadialFrostedGlass,window.Handle());return;
         }
         auto next=prefs;
         if(command==1)next.enabled=false;
-        else if(command==8){next.frosted=false;next.transparent=false;}
-        else if(command==9){next.frosted=true;next.transparent=false;}
-        else if(command==7){next.frosted=false;next.transparent=true;}
+        else if(command==8){next.acrylic=false;next.frosted=false;next.transparent=false;}
+        else if(command==9){next.acrylic=false;next.frosted=true;next.transparent=false;}
+        else if(command==LumeWidgetMenu::AcrylicCommand){next.acrylic=true;next.frosted=next.transparent=false;}
+        else if(command==7){next.acrylic=false;next.frosted=false;next.transparent=true;}
         else if(command==10){next={};next.enabled=prefs.enabled;}
         else return;
         const bool saved=Apply(next);if(notify)notify(State(saved,saved),!saved);
@@ -157,9 +159,10 @@ struct RadialSession::Impl {
         else switch(command){
             case PageCommand::RadialEnable:next.enabled=true;break;
             case PageCommand::RadialDisable:next.enabled=false;break;
-            case PageCommand::RadialLiquidGlass:next.frosted=false;next.transparent=false;break;
-            case PageCommand::RadialFrostedGlass:next.frosted=true;next.transparent=false;break;
-            case PageCommand::RadialMaterialNone:next.frosted=false;next.transparent=true;break;
+            case PageCommand::RadialLiquidGlass:next.acrylic=false;next.frosted=false;next.transparent=false;break;
+            case PageCommand::RadialFrostedGlass:next.acrylic=false;next.frosted=true;next.transparent=false;break;
+            case PageCommand::RadialAcrylic:next.acrylic=true;next.frosted=next.transparent=false;break;
+            case PageCommand::RadialMaterialNone:next.acrylic=false;next.frosted=false;next.transparent=true;break;
             case PageCommand::RadialReset:next={};next.enabled=prefs.enabled;break;
             default:return {};
         }

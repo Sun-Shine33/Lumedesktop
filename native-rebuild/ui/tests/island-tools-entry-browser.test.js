@@ -9,7 +9,7 @@ import {defaults} from '../island-tools-protocol.js';
 function installHost({theme,preferences}) {
   const listeners=new Set(),commands=[];let watching=false;
   const settings={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:theme,interfaceScale:68,
-    balancedMode:false,autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}};
+    performanceSettings:{fullscreenBehavior:'ignore',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}};
   const island={version:1,type:'dynamicIsland-state',enabled:false,running:false,locked:true,expanded:false,
     focusing:false,finished:false,remaining:0,hideFullscreen:true,topmost:false,hover:false,autoHide:false,
     size:'standard',material:'none',shape:'capsule',leftWidget:0,rightWidget:0,screen:1,screens:[1],
@@ -45,7 +45,7 @@ function installHost({theme,preferences}) {
   }}};
 }
 
-test('production app watches live tools history and retains the Ink Night catalog texture',{
+test('production app watches live tools history and renders matte catalog cards',{
   skip:process.env.LUME_UI_BROWSER_TESTS!=='1',timeout:60000,
 },async()=>{
   const output=process.env.LUME_TOOLS_ENTRY_BROWSER_OUTPUT||fileURLToPath(new URL('../../../build-artifacts/island-tools-entry-20261128/',import.meta.url));
@@ -59,17 +59,12 @@ test('production app watches live tools history and retains the Ink Night catalo
         await page.locator('[data-view="desktopBeauty"]').click();
         if(theme==='dark-violet') {
           await page.mouse.move(1500,950);await page.waitForTimeout(300);
-          const cards=await page.locator('.Card').evaluateAll(cards=>cards.map(card=>({
-            background:getComputedStyle(card).backgroundColor,border:getComputedStyle(card).borderTopColor,
-            before:{image:getComputedStyle(card,'::before').backgroundImage,opacity:getComputedStyle(card,'::before').opacity},
-            after:{image:getComputedStyle(card,'::after').backgroundImage,opacity:getComputedStyle(card,'::after').opacity},
-          })));
+          const cards=await page.locator('.Card').evaluateAll(cards=>cards.map(card=>
+            [null,'::before','::after'].map(part=>getComputedStyle(card,part).backgroundImage).join(' ')));
           assert.ok(cards.length>0);
           for(const card of cards) {
-            assert.equal(card.background,'rgb(9, 9, 9)');
-            assert.match(card.before.image,/black-texture\.webp/);
-            assert.equal(card.before.opacity,'1');
-            assert.match(card.after.image,/linear-gradient/);
+            assert.doesNotMatch(card,/black-texture\.webp/);
+            assert.match(card,/gradient\(/,'the matte surface retains tonal variation');
           }
           report.push({theme,cards});await page.screenshot({path:path.join(output,'dark-desktop-beauty.png')});
         }

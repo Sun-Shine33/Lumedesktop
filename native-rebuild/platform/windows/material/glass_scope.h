@@ -27,11 +27,25 @@ inline constexpr uint32_t Moments=15;       // 时光: photos and videos.
 // A widget added with 新建 has a scope of its own, derived from its kind's:
 // slot 0 is the kind's first widget and keeps the number above.
 inline constexpr uint32_t InstanceBase=32,InstancesPerKind=16;
+// The to-do widget predates the shared instance container and has 32 slots.
+// Preserve every existing scope number in the lower range.
+inline constexpr uint32_t TodayTodoExtraBase=288;
+constexpr uint32_t LimitOf(uint32_t kind) { return kind==TodayTodo?32u:InstancesPerKind; }
 constexpr uint32_t ForInstance(uint32_t kind,uint32_t slot) {
-    return slot==0||slot>=InstancesPerKind?kind:InstanceBase+kind*InstancesPerKind+slot;
+    if(slot==0||slot>=LimitOf(kind))return kind;
+    if(kind==TodayTodo&&slot>=InstancesPerKind)return TodayTodoExtraBase+slot-InstancesPerKind;
+    return InstanceBase+kind*InstancesPerKind+slot;
 }
-constexpr uint32_t KindOf(uint32_t scope) { return scope<InstanceBase?scope:(scope-InstanceBase)/InstancesPerKind; }
-constexpr uint32_t SlotOf(uint32_t scope) { return scope<InstanceBase?0:(scope-InstanceBase)%InstancesPerKind; }
+constexpr bool IsTodayTodoExtra(uint32_t scope) {
+    return scope>=TodayTodoExtraBase&&scope<TodayTodoExtraBase+InstancesPerKind;
+}
+constexpr uint32_t KindOf(uint32_t scope) {
+    return scope<InstanceBase?scope:IsTodayTodoExtra(scope)?TodayTodo:(scope-InstanceBase)/InstancesPerKind;
+}
+constexpr uint32_t SlotOf(uint32_t scope) {
+    return scope<InstanceBase?0:IsTodayTodoExtra(scope)?scope-TodayTodoExtraBase+InstancesPerKind:
+        (scope-InstanceBase)%InstancesPerKind;
+}
 struct Name { uint32_t scope; std::string_view key; };
 inline constexpr Name Names[]={
     {Dock,"dock"},{DynamicIsland,"dynamicIsland"},{Calendar,"calendar"},{Notes,"notes"},

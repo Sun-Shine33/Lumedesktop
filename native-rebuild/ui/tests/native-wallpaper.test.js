@@ -217,12 +217,12 @@ test("selection and leaving detail clear engagement without losing its revision 
   assert.equal(state.wallpaperEngagement.revision,9);
 });
 
-test("music clears detail engagement without changing idempotent music reentry", () => {
+test("desktop music settings clears detail engagement without changing idempotent reentry", () => {
   let state=engaged({...ready(),view:"wallpaperDetail"},{revision:8,liked:true});
-  state=reduce(state,{type:"navigate",view:"music"});
+  state=reduce(state,{type:"navigate",view:"musicDesktop"});
   assert.equal(state.wallpaperEngagement.liked,false);
   assert.equal(state.wallpaperEngagement.revision,8);
-  assert.equal(reduce(state,{type:"navigate",view:"music"}),state);
+  assert.equal(reduce(state,{type:"navigate",view:"musicDesktop"}),state);
 });
 
 test("account changes immediately clear account likes but repeated or stale accounts do not", () => {
@@ -342,6 +342,7 @@ test("wallpaper commands are structured objects with only the defined action fie
   assert.equal(typeof bridge.wallpaper,"function");
   const commands=[
     ["snapshot"],["refresh"],["refreshVideos"],["import"],["stopAll"],["download",{id:"official-1"}],["cancel"],
+    ["cancelDownload",{id:"official-1"}],
     ["remove",{id:"library-1"}],["apply",{id:"library-1",display:"18446744073709551615"}],
     ["pause",{display:"1"}],["resume",{display:"1"}],["stop",{display:"1"}],
     ["fit",{display:"1",value:"cover"}],["fit",{display:"1",value:"contain"}],
@@ -359,6 +360,7 @@ test("wallpaper commands reject paths, URLs, extra fields and non-uint64 display
   assert.equal(typeof bridge.wallpaper,"function");
   const invalid=[
     ["download",{id:"../outside"}],["download",{id:"x".repeat(97)}],["download",{id:""}],
+    ["cancelDownload"],["cancelDownload",{id:"../outside"}],
     ["download",{id:"x",url:officialUrl}],["import",{path:"C:\\private.mp4"}],["refreshVideos",{url:officialUrl}],
     ["apply",{id:"x",display:1}],["apply",{id:"x",display:"18446744073709551616"}],
     ["apply",{id:"x",display:"01"}],["apply",{id:"x",display:"0"}],["apply",{id:"x",display:"-1"}],
@@ -384,6 +386,7 @@ test("wallpaper snapshots validate complete records and approved media origins",
     catalog:[item({id:"4k-retrolake-v.13.6"})],
     library:[local({id:"library.4k-retrolake-v.13.6"})],
     likedIds:["4k-retrolake-v.13.6"],
+    downloadQueue:["official-2","official-3.1"],
     displays:[display({wallpaperId:"library.4k-retrolake-v.13.6"})],
     download:{id:"4k-retrolake-v.13.6",status:"idle",received:0,total:0,error:""},
   })),true,"official IDs may contain dots just like the native catalog policy");
@@ -417,6 +420,7 @@ test("wallpaper snapshots validate complete records and approved media origins",
     {displays:[display({fit:"stretch"})]},{displays:[display({state:"unknown"})]},
     {download:{id:"x",status:"running",received:-1,total:100,error:""}},
     {download:{id:"x",status:"finished",received:100,total:100,error:""}},
+    {downloadQueue:["../x"]},{downloadQueue:["official-2","official-2"]},{downloadQueue:"official-2"},
   ];
   for(const fields of badFields)assert.equal(validHostMessage(message(fields)),false,JSON.stringify(fields));
 });

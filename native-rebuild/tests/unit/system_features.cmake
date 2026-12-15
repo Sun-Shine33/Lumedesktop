@@ -41,7 +41,7 @@ foreach(kind controller store runtime session payload frameworks port visibility
   set_tests_properties(${target} PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 endforeach()
 add_test(NAME lume-taskbar-pinned-payload-test COMMAND lume-taskbar-payload-test
-  "${PROJECT_SOURCE_DIR}/vendor/taskbar-runtime/2026.1")
+  "${lume_taskbar_source}")
 set_tests_properties(lume-taskbar-pinned-payload-test PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
 
 add_executable(lume-minimize-animation-test minimize_animation_test.cpp)

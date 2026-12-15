@@ -189,6 +189,30 @@
 .settings--sidebar:not(.settings--island) .settings-body .setting-row:has(.setting-select-trigger[aria-expanded="true"]) { z-index: 1; }
 .settings--sidebar:not(.settings--island) .settings-body .setting-row[hidden] { display: none; }
 [data-weather-location-recovery] button[hidden] { display: none; }
+.settings--sidebar .settings-body [data-weather-location-group] select {
+  flex: 0 1 var(--row-control, 60%);
+  min-width: 0;
+}
+.settings--sidebar [data-weather-location-group] [data-weather-city-panel] { align-items: flex-start; }
+.weather-location-current #weather-city { text-align: end; overflow-wrap: anywhere; }
+.weather-city-search__controls { flex: 0 1 var(--row-control, 60%); min-width: 0; }
+.weather-city-search__controls input { width: 100%; }
+.weather-city-search__hint { margin: 8px 0 0; font-size: 13px; }
+.weather-city-search__results { list-style: none; padding: 0; margin: 8px 0 0; max-height: 216px; overflow-y: auto; }
+.weather-city-search__results button {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  text-align: start;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.weather-city-search__results button:is(:hover, :focus-visible):enabled {
+  background: color-mix(in srgb, var(--beauty-accent) 17%, transparent);
+}
 .island-appearance__head,
 .settings-group__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 2px 10px; }
 .island-appearance__head h2,
@@ -204,14 +228,13 @@ details[open] > summary.settings-group__head::after { transform: rotate(45deg); 
 .dock-material-row .island-appearance__segments { flex-wrap: wrap; justify-content: flex-end; max-width: 68%; }
 .dock-material-row [data-dock-material] { flex: 0 0 auto; }
 .dock-display-row .island-appearance__segments,
-[data-dock-summon-mode-row] .island-appearance__segments,
 .dock-position-row .island-appearance__segments { flex-wrap: wrap; justify-content: flex-end; max-width: 68%; }
 .dock-display-row [data-dock-screen],
-[data-dock-summon-mode-row] [data-dock-summon-mode],
 .dock-position-row [data-dock-position] { flex: 0 0 auto; }
-[data-dock-running-style][hidden], [data-dock-summon-mode-row][hidden],
+.settings-screen-name { overflow-wrap: anywhere; }
+.dock-display-row + .settings-screen-name { margin: -12px 0 8px; text-align: end; }
+[data-dock-running-style][hidden],
 .dock-summon-shortcut-row[hidden], [data-dock-position-offset-row][hidden] { display: none !important; }
-.dock-summon-edge-hint { margin: 0 0 12px; color: var(--row-muted, #a4a8b3); font-size: 12px; line-height: 1.45; }
 .island-appearance__row,
 .settings--sidebar:not(.settings--island) .settings-group .setting-row { padding: 12px 0; margin: 0; }
 .settings--sidebar:not(.settings--island) .settings-group .setting-row { min-height: 72px; padding-block: 20px; }

@@ -22,7 +22,7 @@ inline constexpr int kCompactWidth = 400;
 inline constexpr int kCompactHeight = 190;
 inline constexpr int kSquareSize = 190;
 // Solid is an opaque dark panel without glass ("普通"). New calendars start on liquid glass.
-enum class Material { LiquidGlass, FrostedGlass, Solid, None };
+enum class Material { LiquidGlass, FrostedGlass, Solid, None, Acrylic };
 struct Rgba { int rgb = 0xffffff; int alpha = 255; };
 struct Profile {
     int x = 0;

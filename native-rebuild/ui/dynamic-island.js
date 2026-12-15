@@ -1,5 +1,5 @@
 import {toggle,escapeHTML as h} from './dom.js';
-import {settingsFrame,settingsReset,settingsResetButton,settingsSelect,syncSettingsControlBusy,syncSettingsPending} from './settings-frame.js';
+import {settingsFrame,settingsReset,settingsResetButton,settingsSelect,syncSettingsControlBusy,syncSettingsPending,validScreenNames,settingsScreenName,settingsScreenButtons,syncSettingsScreens} from './settings-frame.js';
 import {glassSettingsSection} from './glass-settings.js';
 import {t} from './localization.js';
 import {expandedWidgetPicker,syncExpandedWidgetPicker,validExpandedLayout,expandedSelectionSummary,decodeExpandedLayout,encodeExpandedLayout} from './expanded-widgets.js';
@@ -25,9 +25,10 @@ export function validIslandState(m) {
     'hideFullscreen','topmost','hover','autoHide','size','material','loadStatus','error','result','saved'];
   const compact=Object.hasOwn(m||{},'leftWidget')&&Object.hasOwn(m||{},'rightWidget');
   const screens=Object.hasOwn(m||{},'screen')&&Array.isArray(m.screens);
+  const hasScreenNames=Object.hasOwn(m||{},'screenNames');
   const animation=['hoverDelayMs','animationSpeed','bounce'].some(key=>Object.hasOwn(m||{},key));
   const hasAutoPopup=Object.hasOwn(m||{},'autoPopupEnabled');
-  return !!m && typeof m==='object' && !Array.isArray(m) && Object.keys(m).length===keys.length+(Object.hasOwn(m,'expandedLayout')?1:0)+(Object.hasOwn(m,'clockStyle')?1:0)+(Object.hasOwn(m,'calendarStyle')?1:0)+(Object.hasOwn(m,'countdownStyle')?1:0)+['countdownDate','countdownTitle','countdownReminder'].filter(key=>Object.hasOwn(m,key)).length+(Object.hasOwn(m,'shape')?1:0)+(compact?2:0)+(screens?2:0)+(animation?3:0)+(hasAutoPopup?1:0) &&
+  return !!m && typeof m==='object' && !Array.isArray(m) && Object.keys(m).length===keys.length+(Object.hasOwn(m,'expandedLayout')?1:0)+(Object.hasOwn(m,'clockStyle')?1:0)+(Object.hasOwn(m,'calendarStyle')?1:0)+(Object.hasOwn(m,'countdownStyle')?1:0)+['countdownDate','countdownTitle','countdownReminder'].filter(key=>Object.hasOwn(m,key)).length+(Object.hasOwn(m,'shape')?1:0)+(compact?2:0)+(screens?2:0)+(hasScreenNames?1:0)+(animation?3:0)+(hasAutoPopup?1:0) &&
     keys.every(key=>Object.hasOwn(m,key)) && m.version===1 && m.type==='dynamicIsland-state' &&
     ['enabled','running','locked','expanded','focusing','finished','saved','hideFullscreen','topmost','hover','autoHide'].every(key=>typeof m[key]==='boolean') &&
     (!hasAutoPopup||typeof m.autoPopupEnabled==='boolean') &&
@@ -42,6 +43,7 @@ export function validIslandState(m) {
     (!Object.hasOwn(m,'countdownReminder')||typeof m.countdownReminder==='boolean') &&
     (!compact||(Number.isInteger(m.leftWidget)&&m.leftWidget>=0&&m.leftWidget<=30&&Number.isInteger(m.rightWidget)&&m.rightWidget>=0&&m.rightWidget<=30))&&
     (!screens||(Number.isInteger(m.screen)&&m.screen>=0&&m.screen<=64&&m.screens.length>=1&&m.screens.length<=64&&m.screens.every((id,index)=>id===index+1)))&&
+    (!hasScreenNames||screens&&validScreenNames(m.screenNames,m.screens.length))&&
     (!animation||(validIslandHoverDelay(m.hoverDelayMs)&&islandAnimationSpeeds.includes(m.animationSpeed)&&islandBounces.includes(m.bounce)))&&
     Number.isInteger(m.remaining) && m.remaining>=0 && m.remaining<=1500 &&
     ['fresh','loaded','recovered','failed'].includes(m.loadStatus) && ['','runtime','save','rollback','screen'].includes(m.error) &&
@@ -49,7 +51,7 @@ export function validIslandState(m) {
     (!m.saved || (m.result==='applied' && !m.error && m.loadStatus==='loaded'));
 }
 export const islandSizes=['small','standard','large'];
-export const islandMaterials=['none','liquid-glass','frosted-glass'];
+export const islandMaterials=['none','liquid-glass','frosted-glass','acrylic'];
 export const islandAnimationSpeeds=['slow','normal','fast'];
 export const islandBounces=['subtle','normal','bouncy'];
 export const validIslandHoverDelay=value=>Number.isInteger(value)&&value>=100&&value<=1000;
@@ -83,7 +85,7 @@ export function validIslandPreview(m) {
     (m.error==='render'?m.image===''&&m.width===0&&m.height===0:
       m.width===960&&m.height===300&&m.image.length<1500000&&/^data:image\/(png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(m.image));
 }
-const materialOptions=()=>[['none',t('纯黑','Black')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')]];
+const materialOptions=()=>[['none',t('纯黑','Black')],['liquid-glass',t('液态玻璃','Liquid glass')],['frosted-glass',t('磨砂玻璃','Frosted glass')],['acrylic',t('亚克力材质','Acrylic')]];
 const sizeOptions=()=>[['small',t('小','Small')],['standard',t('标准','Standard')],['large',t('大','Large')]];
 const behaviorToggles=()=>[
   ['autoHide',t('空闲时隐藏','Hide when idle')],
@@ -105,8 +107,7 @@ export function islandStatus(state) {
 const busy=state=>['loading','saving','unavailable'].includes(state.dynamicIslandStatus);
 const screenIds=p=>p.screens?.length?p.screens:[1];
 function screenButtons(p,disabled) {
-  return [...screenIds(p).map(id=>[id,`${t('屏幕','Screen')} ${id}`]),[0,t('全部屏幕','All screens')]]
-    .map(([id,label])=>`<button type="button" data-island-screen="${id}" aria-pressed="${(p.screen??1)===id}" ${disabled?'disabled':''}>${label}</button>`).join('');
+  return settingsScreenButtons('island',screenIds(p),p,disabled);
 }
 function islandHome(state) {
   const p=state.dynamicIsland;
@@ -152,6 +153,7 @@ function islandHome(state) {
           <div class="island-appearance__row">
             <div class="island-appearance__label" id="island-screen-label">${t('显示策略','Display policy')}</div>
             <div class="island-appearance__segments island-display__screens" role="group" aria-labelledby="island-screen-label" data-island-screen-options="${screenIds(p).join(',')}">${screenButtons(p,busy(state))}</div>
+            ${settingsScreenName(p)}
             <p class="island-display__hint" data-island-screen-unavailable ${p.screen>0&&!screenIds(p).includes(p.screen)?'':'hidden'}>${t('所选屏幕未连接，暂在主屏显示','The selected screen is disconnected. Showing on the primary screen for now.')}</p>
           </div>
         </div>
@@ -257,10 +259,7 @@ export function syncIslandControls(root,state) {
     if(screens){
       const ids=screenIds(p).join(',');
       if(screens.dataset.islandScreenOptions!==ids){screens.dataset.islandScreenOptions=ids;screens.innerHTML=screenButtons(p,disabled);}
-      screens.querySelectorAll('[data-island-screen]').forEach(button=>{
-        button.setAttribute('aria-pressed',String(Number(button.dataset.islandScreen)===(p.screen??1)));
-        syncBusy(button);
-      });
+      syncSettingsScreens(home,'island',p,syncBusy);
     }
     const unavailable=home.querySelector('[data-island-screen-unavailable]');
     if(unavailable)unavailable.hidden=!(p.screen>0&&!screenIds(p).includes(p.screen));

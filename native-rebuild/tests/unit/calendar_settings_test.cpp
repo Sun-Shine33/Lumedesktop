@@ -31,10 +31,11 @@ void DefaultsAndEnums() {
     p.theme = Theme::Todo;
     Expect(p.Active() == &p.profiles[3] && ValidPreferences(p), "todo theme has an independent profile");
     p.theme = Theme::Spacious;
-    p.appearances[3].material = static_cast<Material>(3);
+    p.appearances[3].material = static_cast<Material>(99);
     Expect(!ValidPreferences(p), "unknown material rejected");
     Expect(ParseMaterial("liquid-glass") == Material::LiquidGlass &&
-        ParseMaterial("frosted-glass") == Material::FrostedGlass && !ParseMaterial("glass"), "material parsing strict");
+        ParseMaterial("frosted-glass") == Material::FrostedGlass && ParseMaterial("acrylic") == Material::Acrylic &&
+        MaterialName(Material::Acrylic)=="acrylic" && !ParseMaterial("glass"), "material parsing strict");
     Expect(MaterialName(static_cast<Material>(-1)).empty(), "invalid material name is empty");
 }
 void BoundsAndIndependentProfiles() {

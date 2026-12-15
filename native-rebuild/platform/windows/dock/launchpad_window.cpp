@@ -1,3 +1,4 @@
+#include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/dock/launchpad_window.h"
 #include "platform/windows/dock/dock_popup_bounds.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
@@ -269,7 +270,7 @@ struct LaunchpadWindow::Impl {
     WNDPROC searchProcedure = nullptr;
     HFONT font = nullptr;
     unsigned dpi = 96, searchDpi = 0;
-    bool visible = false, closing = false, frosted = false, transparent = false, modal = false, composing = false, reducedMotion = false;
+    bool visible = false, closing = false, frosted = false, transparent = false, acrylic = false, modal = false, composing = false, reducedMotion = false;
     bool searchPainting = false, searchPaintPending = false, searchShown = false, preparingSearch = false;
     bool searchTimerPending = false;
     // The live EDIT is shown and focused as the opening starts but draws
@@ -804,11 +805,12 @@ struct LaunchpadWindow::Impl {
                                  0, 0, 1, 1, nullptr, nullptr, instance, this);
         if (!window) return false;
         window_layer::Register(window,window_layer::Kind::Popup);
-        // Drop files onto a collection tile, or onto the flat grid to add them.
+        // Drop files or Windows shell items onto a collection or the flat grid.
         // The target is attached to this window only; it never touches Explorer.
         dropTarget.Attach(window,
             [this](const OrganizerDropFeedback& feedback) { DropFeedback(feedback); },
-            [this](const std::vector<std::string>& paths, POINT point) { return DropExternal(paths, point); });
+            [this](const std::vector<std::string>& paths, POINT point) { return DropExternal(paths, point); },
+            true);
         canvas = std::make_unique<WidgetCanvas>();
         return true;
     }
@@ -1023,8 +1025,8 @@ struct LaunchpadWindow::Impl {
         return entry.collection ? entry.collectionId : std::string{};
     }
     void DropFeedback(const OrganizerDropFeedback& feedback) {
-        const auto id = feedback.phase == OrganizerDropFeedback::Phase::Leave ? std::string{}
-                                                                              : CollectionAt(feedback.point);
+        const auto id = feedback.phase != OrganizerDropFeedback::Phase::Leave && feedback.supported
+            ? CollectionAt(feedback.point) : std::string{};
         if (id != dropCollectionId) {
             dropCollectionId = id;
             Paint();
@@ -1110,14 +1112,15 @@ struct LaunchpadWindow::Impl {
         if(!visible)return true;
         PositionSearch();return Paint();
     }
-    bool Show(RECT dockBounds, bool nextFrosted, bool nextTransparent, bool prepareOnly, dock::Edge edge) {
+    bool Show(RECT dockBounds, bool nextFrosted, bool nextTransparent, bool prepareOnly, dock::Edge edge, bool nextAcrylic) {
         if (!Create()) return false;
         if (prepareOnly && (visible || closing)) return true;
         FinishDragDiagnostics("reopened");
         FlushDragDiagnostics();
         frosted = nextFrosted;
         transparent = nextTransparent;
-        if (transparent && material.State() != WidgetMaterialState::Detached) material.Detach();
+        acrylic = nextAcrylic;
+        if ((transparent || acrylic) && material.State() != WidgetMaterialState::Detached) material.Detach();
         dockEdge = edge;
         BOOL animate = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animate, 0);
@@ -1128,7 +1131,7 @@ struct LaunchpadWindow::Impl {
         openingPainted = false;
         // Reopened while still closing on the glass: continue from where the close
         // is now, on a fresh opening timeline (the close's must not play on).
-        const bool resume = !transparent && !prepareOnly && closing && closeStage && !reducedMotion &&
+        const bool resume = !transparent && !acrylic && !prepareOnly && closing && closeStage && !reducedMotion &&
                             material.State() == WidgetMaterialState::Ready;
         // Continue from the state the glass shows at the next refresh, not from the
         // springs here, which trail the screen by a frame or two.
@@ -1167,7 +1170,7 @@ struct LaunchpadWindow::Impl {
         // With warm glass the stage starts now, during the invisible hold, so its
         // one-off set-up (content upload, buffers, sampled scene) never costs a
         // frame of the visible motion.
-        stage = !transparent && !started && !closing && material.State() == WidgetMaterialState::Ready;
+        stage = !transparent && !acrylic && !started && !closing && material.State() == WidgetMaterialState::Ready;
         stageForeground = stageHandoff = false;
         if (resume) started = stage = true;  // the glass is live: no hold
         presenceMoving = !started || resume;
@@ -1226,7 +1229,7 @@ struct LaunchpadWindow::Impl {
         FinishDragDiagnostics("hidden");
         if (tracingDrag) FlushDragDiagnostics();
         stage = stageForeground = stageHandoff = false;
-        closeStage = !transparent && !reducedMotion && window && material.State() == WidgetMaterialState::Ready;
+        closeStage = !transparent && !acrylic && !reducedMotion && window && material.State() == WidgetMaterialState::Ready;
         closeStageFrames = 0;
         // The close timeline is built in Compose, right before it reaches the glass:
         // the paint below can take a frame or two, and a close timed from here would
@@ -1352,7 +1355,7 @@ struct LaunchpadWindow::Impl {
             if (!status.failed && !status.frameReady && now < holdUntil) return true;
             started = true;
             if (!stage) {
-                stage = !transparent && !reducedMotion && !preparing && material.State() == WidgetMaterialState::Ready;
+                stage = !transparent && !acrylic && !reducedMotion && !preparing && material.State() == WidgetMaterialState::Ready;
                 stageForeground = stageHandoff = false;
             }
             if (stage) BuildTimeline(false);
@@ -1407,6 +1410,10 @@ struct LaunchpadWindow::Impl {
         const float s = CollectionScale(), alpha = CollectionAlpha();
         const auto R = [this](const WidgetRect& r) { return MapCollectionRect(r); };
         const auto layout = CurrentLayout();
+        if(acrylic){
+            const POINT origin{final.left,final.top};
+            PaintAcrylic(*canvas,window,glass_scope::Dock,{0,0,width,height},Radius(),&origin);
+        }
         if (collectionView && !compact) {
             if (collectionSharp) canvas->ImageFrame(collectionSharp, {0, 0, width, height}, 1 - alpha);
             if (collectionBackground) canvas->ImageFrame(collectionBackground, {0, 0, width, height}, alpha);
@@ -1639,7 +1646,7 @@ struct LaunchpadWindow::Impl {
                 !animationCanvas->Finish(animationBitmap) || !animationSurface.Upload(animationBitmap) ||
                 !animationSurface.Compose(window, origin, size, {}, opacity)) return false;
         } else if (!surface.Compose(window, origin, size, {}, opacity)) return false;
-        if (transparent) {
+        if (transparent || acrylic) {
             if (material.State() != WidgetMaterialState::Detached) material.Detach();
             lastMaterial = {};
             return true;
@@ -2259,7 +2266,7 @@ struct LaunchpadWindow::Impl {
             if (!self->visible && !self->closing && self->window) {
                 self->material.Detach();
                 self->lastMaterial = {};
-                self->Show(self->lastDock, self->frosted, self->transparent, true, self->dockEdge);
+                self->Show(self->lastDock, self->frosted, self->transparent, true, self->dockEdge, self->acrylic);
             }
             return 0;
         case FrameMessage: {
@@ -2530,7 +2537,11 @@ struct LaunchpadWindow::Impl {
             if (self->visible) { self->Hide(); self->Finish(); }
             return 0;
         case WM_CLOSE: self->Hide(); return 0;
+        case LumeAcrylicChangedMessage:
+            if(self->acrylic&&self->visible)self->Paint();
+            return 0;
         case WM_NCDESTROY:
+            ForgetAcrylicWindow(hwnd);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if (self->window == hwnd) self->window = nullptr;
             break;
@@ -2542,8 +2553,8 @@ struct LaunchpadWindow::Impl {
 LaunchpadWindow::LaunchpadWindow(HINSTANCE instance, LaunchpadPorts ports, Presentation presentation)
     : impl_(std::make_unique<Impl>(instance, std::move(ports), presentation)) {}
 LaunchpadWindow::~LaunchpadWindow() = default;
-bool LaunchpadWindow::Show(RECT bounds, bool frosted, dock::Edge edge, bool transparent) { return impl_->Show(bounds, frosted, transparent, false, edge); }
-bool LaunchpadWindow::Prepare(RECT bounds, bool frosted, dock::Edge edge, bool transparent) { return impl_->Show(bounds, frosted, transparent, true, edge); }
+bool LaunchpadWindow::Show(RECT bounds, bool frosted, dock::Edge edge, bool transparent, bool acrylic) { return impl_->Show(bounds, frosted, transparent, false, edge, acrylic); }
+bool LaunchpadWindow::Prepare(RECT bounds, bool frosted, dock::Edge edge, bool transparent, bool acrylic) { return impl_->Show(bounds, frosted, transparent, true, edge, acrylic); }
 void LaunchpadWindow::Hide() { impl_->Hide(); }
 bool LaunchpadWindow::Visible() const { return impl_->visible; }
 void LaunchpadWindow::Refresh() {
@@ -2553,10 +2564,12 @@ void LaunchpadWindow::Refresh() {
     impl_->Refresh(); impl_->Animate(); impl_->Paint();
 }
 void LaunchpadWindow::SetFrosted(bool frosted) { SetMaterial(frosted, false); }
-void LaunchpadWindow::SetMaterial(bool frosted, bool transparent) {
+void LaunchpadWindow::SetMaterial(bool frosted, bool transparent, bool acrylic) {
     impl_->frosted = frosted;
     impl_->transparent = transparent;
-    if (transparent) {
+    impl_->acrylic = acrylic;
+    if(!acrylic && impl_->window) ForgetAcrylicWindow(impl_->window);
+    if (transparent || acrylic) {
         impl_->stage = impl_->stageForeground = impl_->stageHandoff = false;
         impl_->closeStage = impl_->pendingClose = false;
         if (impl_->material.State() != WidgetMaterialState::Detached) impl_->material.Detach();

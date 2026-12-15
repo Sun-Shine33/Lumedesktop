@@ -114,6 +114,7 @@ bool Encode(const Preferences& preferences, std::string& output) {
         Json value={{"version", 1}, {"enabled", preferences.enabled},
             {"frosted", preferences.frosted}, {"shortcutCode", preferences.shortcutCode}};
         if(preferences.transparent)value["transparent"]=true;
+        if(preferences.acrylic)value["acrylic"]=true;
         auto text = value.dump();
         output = std::move(text);
         return true;
@@ -135,14 +136,15 @@ bool Decode(const std::string& input, Preferences& output) {
         });
         if (!json.is_object() || (json.size() != 4 && json.size() != 5) || !json.at("version").is_number_integer() ||
             json.at("version") != 1 || !json.at("enabled").is_boolean() ||
-        !json.at("frosted").is_boolean() || (json.contains("transparent") && !json.at("transparent").is_boolean())) return false;
+        !json.at("frosted").is_boolean() || (json.contains("transparent") && !json.at("transparent").is_boolean()) ||
+        (json.contains("acrylic") && !json.at("acrylic").is_boolean())) return false;
         const auto& shortcut = json.at("shortcutCode");
         if (!shortcut.is_number_integer() ||
             (!shortcut.is_number_unsigned() && shortcut.get<std::int64_t>() < 0)) return false;
         const auto code = shortcut.get<std::uint64_t>();
         if (code > MaxShortcut) return false;
         const Preferences parsed{json.at("enabled").get<bool>(), json.at("frosted").get<bool>(),
-            static_cast<unsigned>(code), json.value("transparent",false)};
+            static_cast<unsigned>(code), json.value("transparent",false), json.value("acrylic",false)};
         if (!Valid(parsed)) return false;
         output = parsed;
         return true;

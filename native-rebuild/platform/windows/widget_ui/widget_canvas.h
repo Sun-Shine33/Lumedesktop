@@ -66,7 +66,7 @@ public:
     // retains at most 16 resources and two raster sizes per resource.
     bool ImageResource(unsigned id,WidgetRect);
     // Immutable premultiplied BGRA pixels prepared by the caller. No file I/O.
-    bool ImageBitmap(std::shared_ptr<const WidgetBitmap>, WidgetRect, float opacity = 1);
+    bool ImageBitmap(std::shared_ptr<const WidgetBitmap>, WidgetRect, float opacity = 1, float radius = 0);
     // Bounded retained UI frames (rather than 256px icons), stretched into bounds.
     bool ImageFrame(std::shared_ptr<const WidgetBitmap>, WidgetRect, float opacity = 1, bool highQuality = false);
     std::size_t CachedImages()const;

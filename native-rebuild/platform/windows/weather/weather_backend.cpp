@@ -270,6 +270,10 @@ public:
         if (!text) return {};
         auto snapshot = DecodeCache(*text, city, clock_());
         if (snapshot) {
+            if (const auto location = NamedLocation(city)) {
+                snapshot->cityName = location->name;
+                snapshot->location.name = location->name;
+            }
             Simplify(*snapshot);
             if (!ValidSnapshot(*snapshot)) return {};
         }
@@ -288,6 +292,7 @@ public:
         auto result = provider_.Fetch(city, *position.location, cancel);
         if (cancel.Cancelled()) return {{{}, ProviderError::Cancelled, 0}, false};
         if (result.snapshot) {
+            result.snapshot->approximateLocation = position.approximate;
             Simplify(*result.snapshot);
             if (!ValidSnapshot(*result.snapshot)) {
                 result.snapshot.reset();

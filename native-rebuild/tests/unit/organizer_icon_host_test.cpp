@@ -2,6 +2,7 @@
 #include "platform/windows/organizer/organizer_icons.h"
 #include "platform/windows/organizer/shell_open.h"
 #include <windows.h>
+#include <tlhelp32.h>
 #include <shobjidl.h>
 #include <shellapi.h>
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string_view>
 #include <thread>
 #include <vector>
 namespace {
@@ -37,6 +39,18 @@ bool Stopped(unsigned pid) {
     if(!process)return true;
     const auto status=WaitForSingleObject(process,1000);CloseHandle(process);
     return status==WAIT_OBJECT_0;
+}
+bool CountShellHostChildren(unsigned& count) {
+    count=0;
+    const auto snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if(snapshot==INVALID_HANDLE_VALUE)return false;
+    PROCESSENTRY32W entry{sizeof(entry)};
+    if(Process32FirstW(snapshot,&entry))do {
+        if(entry.th32ParentProcessID==GetCurrentProcessId()&&
+           _wcsicmp(entry.szExeFile,L"LumeIconHost.exe")==0)++count;
+    }while(Process32NextW(snapshot,&entry));
+    const auto error=GetLastError();CloseHandle(snapshot);
+    return error==ERROR_NO_MORE_FILES;
 }
 template<class T>struct Com {
     T* value=nullptr;
@@ -106,6 +120,53 @@ void WriteOpenShortcut(const std::filesystem::path& path,const std::wstring& tar
     CoUninitialize();
     Check(saved,"create real shortcut for Shell opening");
 }
+std::wstring QuoteArgument(std::wstring_view value) {
+    std::wstring result=L"\"";std::size_t slashes=0;
+    for(const auto character:value){
+        if(character==L'\\'){++slashes;continue;}
+        if(character==L'\"')result.append(slashes*2+1,L'\\');
+        else result.append(slashes,L'\\');
+        result.push_back(character);slashes=0;
+    }
+    result.append(slashes*2,L'\\');result.push_back(L'\"');return result;
+}
+void ProbeShellContextMenu(const std::wstring& helper,const std::vector<std::filesystem::path>& paths,
+                           const char* label,DWORD expectedExitCode=0,bool dock=false) {
+    auto command=QuoteArgument(helper)+(dock?L" --probe-dock-context-menu":L" --probe-context-menu");
+    for(const auto& path:paths)command+=L" "+QuoteArgument(path.wstring());
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};
+    Check(CreateProcessW(helper.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
+        nullptr,nullptr,&startup,&process)!=FALSE,"start isolated Shell context-menu probe");
+    CloseHandle(process.hThread);
+    const auto waited=WaitForSingleObject(process.hProcess,5000);
+    if(waited!=WAIT_OBJECT_0){TerminateProcess(process.hProcess,1);WaitForSingleObject(process.hProcess,1000);}
+    DWORD exitCode=1;GetExitCodeProcess(process.hProcess,&exitCode);CloseHandle(process.hProcess);
+    if(waited!=WAIT_OBJECT_0||exitCode!=expectedExitCode)
+        std::cerr<<"Shell context-menu probe failed: "<<label<<" exit="<<exitCode<<'\n';
+    Check(waited==WAIT_OBJECT_0&&exitCode==expectedExitCode,
+          "Shell context-menu query returns the expected result");
+}
+void VerifyShellContextMenuSupport(const std::filesystem::path& directory,const std::wstring& helper) {
+    const auto root=directory/L"context menu fixtures";
+    std::filesystem::create_directories(root);
+    const auto file=root/L"report.txt",folder=root/L"folder",shortcut=root/L"report shortcut.lnk";
+    const auto unicodeFile=root/L"\u8d44\u6599 \u62a5\u544a.txt";
+    {std::ofstream output(file);output<<"isolated context-menu fixture";}
+    {std::ofstream output(unicodeFile);output<<"isolated Unicode context-menu fixture";}
+    std::filesystem::create_directories(folder);
+    WriteOpenShortcut(shortcut,file.wstring());
+    ProbeShellContextMenu(helper,{file},"file");
+    ProbeShellContextMenu(helper,{folder},"folder");
+    ProbeShellContextMenu(helper,{shortcut},"shortcut");
+    ProbeShellContextMenu(helper,{file,folder,shortcut},"same-folder multi-selection");
+    ProbeShellContextMenu(helper,{L"::{not-a-guid}"},"invalid Shell location",12);
+    ProbeShellContextMenu(helper,{unicodeFile},"Unicode file");
+    ProbeShellContextMenu(helper,{file},"Dock file menu",0,true);
+    ProbeShellContextMenu(helper,{folder},"Dock folder menu",0,true);
+    ProbeShellContextMenu(helper,{shortcut},"Dock shortcut menu",0,true);
+    ProbeShellContextMenu(helper,{L"::{645FF040-5081-101B-9F08-00AA002F954E}"},"Dock Recycle Bin menu",0,true);
+    ProbeShellContextMenu(helper,{L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"},"Dock This PC menu",0,true);
+}
 constexpr auto WorkingDirectoryProbe=L"LUME_TEST_SHELL_CWD_RESULT";
 int RecordWorkingDirectoryProbe(const wchar_t* output) {
     std::wstring directory(32768,L'\0');
@@ -153,6 +214,13 @@ void VerifyShortcutPixels(const std::wstring& target,const std::wstring& fixture
         (L"lume-organizer-icons-"+std::to_wstring(GetCurrentProcessId())));
     const auto iconPath=files.directory/L"custom.ico",shortcutPath=files.directory/L"custom.lnk";
     WriteIcon(iconPath);WriteShortcut(shortcutPath,target,iconPath.wstring());
+    const auto internetShortcut=files.directory/L"steam game.url";
+    {
+        std::ofstream out(internetShortcut,std::ios::binary);
+        std::wstring text=L"\ufeff[InternetShortcut]\r\nURL=steam://rungameid/730\r\nIconIndex=0\r\nIconFile="+iconPath.wstring()+L"\r\n";
+        out.write(reinterpret_cast<const char*>(text.data()),static_cast<std::streamsize>(text.size()*sizeof(wchar_t)));
+        Check(out.good(),"write isolated Internet shortcut");
+    }
     OrganizerIconExtractor extractor;
     const auto source=extractor.Read(iconPath.wstring(),cancelled);
     Check(source&&source->width>=64&&source->height>=64,"read high-resolution icon instead of scaling a 32px image");
@@ -169,12 +237,15 @@ void VerifyShortcutPixels(const std::wstring& target,const std::wstring& fixture
         if(((color>>16)&255)>((color>>8)&255)*2)++red;
     }
     Check(green>shortcut->pixels.size()/3&&red==0,"shortcut uses the high-resolution resource, not target or enlarged small icon");
-    for(const unsigned requested:{88u,132u}) {
+    for(const unsigned requested:{64u,88u,132u}) {
         const auto scaledSource=extractor.Read(iconPath.wstring(),cancelled,requested);
         const auto scaledShortcut=extractor.Read(shortcutPath.wstring(),cancelled,requested);
+        const auto internet=extractor.Read(internetShortcut.wstring(),cancelled,requested);
         Check(scaledSource&&scaledShortcut&&scaledShortcut->width>=requested&&scaledShortcut->height>=requested,
             "requested physical icon pixels support 192 and 288 DPI without canvas upscaling");
         Check(scaledShortcut->pixels==scaledSource->pixels,"DPI-sized shortcut preserves custom pixels without arrows");
+        Check(internet&&internet->width==scaledSource->width&&internet->height==scaledSource->height&&
+            internet->pixels==scaledSource->pixels,"Internet shortcut uses unframed artwork from its local icon at every tested DPI");
     }
     const auto customFallback=files.directory/L"shell-unavailable-custom.lnk";
     const auto targetFallback=files.directory/L"shell-unavailable-target.lnk";
@@ -241,7 +312,7 @@ int ProbeIcons(const std::filesystem::path& output) {
     LocalFree(args);return failed?1:0;
 }
 }
-int main(int argc,char**) {
+int main(int argc,char** argv) {
     wchar_t probeOutput[32768]{};
     const auto probeLength=GetEnvironmentVariableW(WorkingDirectoryProbe,probeOutput,ARRAYSIZE(probeOutput));
     if(probeLength&&probeLength<ARRAYSIZE(probeOutput))return RecordWorkingDirectoryProbe(probeOutput);
@@ -249,6 +320,15 @@ int main(int argc,char**) {
     // a folder/shortcut to the Shell, and balanced cleanup on both outcomes.
     IconFiles folderFixture(std::filesystem::temp_directory_path()/
         (L"lume-folder-open-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64())));
+    if(argc==2&&std::string_view(argv[1])=="--shell-context-menu"){
+        wchar_t executable[32768]{};
+        const DWORD length=GetModuleFileNameW(nullptr,executable,ARRAYSIZE(executable));
+        Check(length&&length<ARRAYSIZE(executable),"context-menu probe executable path");
+        const auto helper=std::filesystem::path(executable).parent_path()/L"lume-organizer-icon-fixture.exe";
+        VerifyShellContextMenuSupport(folderFixture.directory,helper.wstring());
+        std::cout<<"organizer Windows Shell context-menu queries passed\n";
+        return 0;
+    }
     const auto folderTarget=(folderFixture.directory/L"target folder").wstring();
     const auto folderShortcut=folderFixture.directory/L"folder shortcut.lnk";
     std::filesystem::create_directories(folderTarget);
@@ -296,6 +376,7 @@ int main(int argc,char**) {
     std::atomic_bool cancelled{false};
     Check(SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED)),"COM for isolated shortcut fixture");
     VerifyShortcutPixels(actual,fixture,cancelled);
+    VerifyShellContextMenuSupport(folderFixture.directory,fixture);
     CoUninitialize();
     Check(OrganizerIconExtractor::ActiveHosts()==0,"disabled extraction has no child");
     {
@@ -350,5 +431,22 @@ int main(int argc,char**) {
     Check(after<=baseline+1,
           "repeated default extraction releases IPC and process handles");
     Check(OrganizerIconExtractor::PendingCleanup()==0,"no unobserved pending kernel cleanup");
+    unsigned menuHosts=0;
+    Check(CountShellHostChildren(menuHosts)&&menuHosts==0,"menu service starts without a child process");
+    WarmOrganizerShellContextMenuHost();
+    Check(Until([&]{return CountShellHostChildren(menuHosts)&&menuHosts==1;}),
+          "menu service prewarms one persistent Shell host");
+    for(unsigned warm=0;warm<3;++warm)WarmOrganizerShellContextMenuHost();
+    Sleep(80);
+    Check(CountShellHostChildren(menuHosts)&&menuHosts==1,"repeated warm requests reuse the same Shell host");
+    StopOrganizerShellContextMenuHost();
+    Check(Until([&]{return CountShellHostChildren(menuHosts)&&menuHosts==0;}),
+          "stopping organizer reaps the persistent Shell host");
+    WarmOrganizerShellContextMenuHost();
+    Check(Until([&]{return CountShellHostChildren(menuHosts)&&menuHosts==1;}),
+          "menu service can warm again after shutdown");
+    StopOrganizerShellContextMenuHost();
+    Check(Until([&]{return CountShellHostChildren(menuHosts)&&menuHosts==0;}),
+          "restarted Shell host is reaped on shutdown");
     std::cout<<"organizer real helper, uncooperative cancellation, timeout/crash recovery and 12-cycle cleanup passed\n";
 }

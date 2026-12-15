@@ -4,11 +4,12 @@
 
 namespace lume::application_settings {
 Service::Service(IPreferencesFile& file, IStartupRegistration& startup, std::wstring executable,
-                 std::function<bool(bool)> apply, const Cancellation* cancellation, bool restoreStartup)
+                 std::function<bool(const Preferences::PerformanceSettings&)> apply,
+                 const Cancellation* cancellation, bool restoreStartup)
     : file_(file), startup_(startup), executable_(std::move(executable)), command_(StartupCommand(executable_)),
-      applyBalancedMode_(std::move(apply)), cancellation_(cancellation), restoreStartup_(restoreStartup) {}
+      applyPerformanceSettings_(std::move(apply)), cancellation_(cancellation), restoreStartup_(restoreStartup) {}
 void Service::RefreshError() {
-    state_.error = !balancedRuntimeError_.empty() ? balancedRuntimeError_
+    state_.error = !performanceRuntimeError_.empty() ? performanceRuntimeError_
         : !startupRuntimeError_.empty() ? startupRuntimeError_ : operationError_;
 }
 void Service::Fail(const char* error) { operationError_ = error; RefreshError(); ++state_.revision; }
@@ -61,8 +62,10 @@ bool Service::Load() {
     else if (startupOk) { operationError_.clear(); RefreshError(); ++state_.revision; }
     return writable_ && startupOk;
 }
-bool Service::ApplyBalanced(bool enabled) noexcept {
-    try { return applyBalancedMode_ && applyBalancedMode_(enabled); }
+bool Service::ApplyPerformanceSettings(const Preferences::PerformanceSettings& settings) noexcept {
+    try {
+        return applyPerformanceSettings_ && applyPerformanceSettings_(settings);
+    }
     catch (...) { return false; }
 }
 bool Service::Restore() {
@@ -84,12 +87,12 @@ bool Service::Restore() {
         }
     }
     if (cancellation_ && cancellation_->cancelled) { Fail("cancelled"); return false; }
-    if (!ApplyBalanced(state_.preferences.balancedMode)) {
-        if (balancedRuntimeError_.empty()) balancedRuntimeError_ = "balanced-runtime";
-        Fail("balanced-runtime");
+    if (!ApplyPerformanceSettings(state_.preferences.performanceSettings)) {
+        if (performanceRuntimeError_.empty()) performanceRuntimeError_ = "performance-runtime";
+        Fail("performance-runtime");
         return false;
     }
-    balancedRuntimeError_.clear();
+    performanceRuntimeError_.clear();
     if (startupOk) operationError_.clear();
     RefreshError();
     ++state_.revision;
@@ -121,7 +124,7 @@ bool Service::Save(const Preferences& preferences, bool saveAutostart, bool rest
             if (restoring &&
                 (initializeAutostart_ ||
                  decoded.preferences.language != preferences.language ||
-                 decoded.preferences.balancedMode != preferences.balancedMode ||
+                 decoded.preferences.performanceSettings != preferences.performanceSettings ||
                  decoded.preferences.uiTheme != preferences.uiTheme ||
                  decoded.preferences.gamePrograms != preferences.gamePrograms ||
                  decoded.preferences.interfaceScale != preferences.interfaceScale ||
@@ -171,30 +174,36 @@ bool Service::SetGamePrograms(std::vector<std::string> programs) {
     next.gamePrograms=std::move(programs);
     return Save(next);
 }
-bool Service::SetBalancedMode(bool enabled) {
+bool Service::SetPerformanceSettings(const Preferences::PerformanceSettings& settings) {
     if (!Ready()) return false;
-    const bool previous = state_.preferences.balancedMode;
-    if (!ApplyBalanced(enabled)) {
-        const bool rolledBack = ApplyBalanced(previous);
-        balancedRuntimeError_ = rolledBack ? "" : "balanced-rollback";
-        Fail(rolledBack ? "balanced-runtime" : "balanced-rollback");
+    if (!IsValidPerformanceSettings(settings)) { Fail("performance-settings-invalid"); return false; }
+    const auto previous = state_.preferences.performanceSettings;
+    if (!ApplyPerformanceSettings(settings)) {
+        const bool rolledBack = ApplyPerformanceSettings(previous);
+        performanceRuntimeError_ = rolledBack ? "" : "performance-rollback";
+        Fail(rolledBack ? "performance-runtime" : "performance-rollback");
         return false;
     }
     auto next = state_.preferences;
-    next.balancedMode = enabled;
+    next.performanceSettings = settings;
     if (Save(next)) {
-        balancedRuntimeError_.clear();
+        performanceRuntimeError_.clear();
         RefreshError();
         return true;
     }
-    if (ApplyBalanced(previous)) {
-        balancedRuntimeError_.clear();
+    if (ApplyPerformanceSettings(previous)) {
+        performanceRuntimeError_.clear();
         RefreshError();
     } else {
-        balancedRuntimeError_ = "balanced-rollback";
-        Fail("balanced-rollback");
+        performanceRuntimeError_ = "performance-rollback";
+        Fail("performance-rollback");
     }
     return false;
+}
+bool Service::SetBalancedMode(bool enabled) {
+    auto settings = state_.preferences.performanceSettings;
+    settings.fullscreenBehavior = enabled ? "pause" : "ignore";
+    return SetPerformanceSettings(settings);
 }
 bool Service::SetInterfaceScale(int percent) {
     if (!Ready()) return false;

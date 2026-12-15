@@ -72,10 +72,11 @@ int InstanceSettings(const std::filesystem::path& root,bool split){
     options.organizerPreferencesPath=path;
     options.verification=true;
     bool created=false,completed=false;
+    const auto filesInstanceField=split?L"\"instance\":3,":L"\"instance\":2,";
     options.onMessage=[&](const std::wstring& reply){
         if(reply.find(L"\"type\":\"organizer-state\"")==std::wstring::npos||
            reply.find(L"\"saved\":true")==std::wstring::npos)return;
-        if(!created&&reply.find(L"\"instance\":2,")!=std::wstring::npos&&reply.find(L"\"iconScale\":89,")!=std::wstring::npos){
+        if(!created&&reply.find(filesInstanceField)!=std::wstring::npos&&reply.find(L"\"iconScale\":89,")!=std::wstring::npos){
             const auto hwnd=OrganizerWindow();
             // Queue the command behind this reply, as when a user picks New Collection.
             created=hwnd&&PostMessageW(hwnd,WM_COMMAND,3,0);
@@ -85,6 +86,7 @@ int InstanceSettings(const std::filesystem::path& root,bool split){
     options.readyScript=split?L"window.organizerSplitVerification=true;\n":L"";
     options.readyScript+=LR"JS((()=>{
       const split=window.organizerSplitVerification;
+      const filesIndex=split?3:2,newIndex=split?2:3;
       let step=0;
       const timer=setInterval(()=>{
         const tab=n=>document.querySelector(`[data-action="organizer-instance-${n}"]`);
@@ -98,8 +100,8 @@ int InstanceSettings(const std::filesystem::path& root,bool split){
           number.value=String(value);
           for(const event of ['input','change'])number.dispatchEvent(new Event(event,{bubbles:true}));
         };
-        if(step===0&&selected(1)&&tab(2)&&!tab(3)&&name==='桌面'&&number.value==='70'){step++;tab(2).click();}
-        else if(step===1&&selected(2)&&name==='文件'&&number.value===(split?'105':'70')){
+        if(step===0&&selected(1)&&tab(2)&&tab(3)&&!tab(4)&&name==='桌面'&&number.value==='70'){step++;tab(filesIndex).click();}
+        else if(step===1&&selected(filesIndex)&&name==='文件'&&number.value===(split?'105':'70')){
           step++;
           title.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
         }
@@ -108,11 +110,12 @@ int InstanceSettings(const std::filesystem::path& root,bool split){
           editor.value='工作 & 资料';
           editor.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
         }
-        else if(step===3&&selected(2)&&name==='工作 & 资料'){step++;setScale(89);}
-        else if(step===4&&selected(2)&&number.value==='89'&&tab(3)&&!tab(4)){step++;tab(3).click();}
-        else if(step===5&&selected(3)&&name==='新建收纳'&&number.value==='70'){step++;setScale(96);}
-        else if(step===6&&selected(3)&&number.value==='96'){step++;tab(1).click();}
-        else if(step===7&&selected(1)&&name==='桌面'&&number.value===(split?'70':'89')){clearInterval(timer);setScale(76);}
+        else if(step===3&&selected(filesIndex)&&name==='工作 & 资料'){step++;setScale(89);}
+        else if(step===4&&selected(filesIndex)&&number.value==='89'&&tab(newIndex)&&tab(4)){step++;tab(newIndex).click();}
+        else if(step===5&&selected(newIndex)&&name==='新增'&&number.value===(split?'70':'89')){step++;tab(4).click();}
+        else if(step===6&&selected(4)&&name==='新建收纳'&&number.value==='70'){step++;setScale(96);}
+        else if(step===7&&selected(4)&&number.value==='96'){step++;tab(1).click();}
+        else if(step===8&&selected(1)&&name==='桌面'&&number.value===(split?'70':'89')){clearInterval(timer);setScale(76);}
       },40);
     })();)JS";
     shell::DesktopApplication app(GetModuleHandleW(nullptr),std::move(options));
@@ -127,11 +130,13 @@ int InstanceSettings(const std::filesystem::path& root,bool split){
     Check(result==0&&created&&completed,"WebView2 clicks selected organizer tabs and received the new collection without reopening settings");
     const auto saved=store.Load(path);
     const auto& collections=saved.value.collections;
-    Check(saved.state==organizer::LoadState::Loaded&&collections.size()==3,"three live collections saved");
-    if(collections.size()==3){
-        Check(collections[0].iconScale==76&&collections[1].iconScale==(split?89:76)&&collections[2].iconScale==96,
+    Check(saved.state==organizer::LoadState::Loaded&&collections.size()==4,"three default tabs and one manual collection saved");
+    if(collections.size()==4){
+        Check(collections[0].iconScale==76&&collections[1].iconScale==(split?89:76)&&
+            collections[2].iconScale==76&&collections[3].iconScale==96,
             "scale changes follow the selected window and leave independent windows alone");
-        Check(collections[0].title==u8"桌面"&&collections[1].title==u8"工作 & 资料"&&collections[2].title==u8"新建收纳",
+        Check(collections[0].title==u8"桌面"&&collections[1].title==u8"工作 & 资料"&&
+            collections[2].title==u8"新增"&&collections[3].title==u8"新建收纳",
             "inline rename is persisted only for the selected collection");
     }
     if(passed)std::cout<<"PASS real WebView2 organizer selection, inline rename and live creation ("<<(split?"split":"merged")<<")\n";

@@ -17,6 +17,19 @@ std::string Lower(std::string_view text) {
 const TextKey key = [](std::string_view text) { return Lower(text); };
 }  // namespace
 int main() {
+    {
+        Preferences prefs, restored;
+        std::string encoded;
+        prefs.screen = 2;
+        prefs.screenIdentity = "4361041199930947808";
+        Check(Encode(prefs, encoded) && Decode(encoded, restored, key) && restored.screenIdentity == prefs.screenIdentity,
+              "physical monitor identity round-trips without numeric conversion");
+        const std::string prefix = R"({"version":1,"enabled":true,"frosted":false,"pinned":[],"added":[],"screen":2,"screenIdentity":)";
+        for (const auto& bad : std::vector<std::string>{"42", R"("a\u0000b")", "\"" + std::string(1025, 'a') + "\""})
+            Check(!Decode(prefix + bad + "}", restored, key), "invalid monitor identity rejected");
+        prefs.screen = 0;
+        Check(!Valid(prefs, key) && !Encode(prefs, encoded), "all screens cannot carry a single panel identity");
+    }
     Check(Preferences{}.reflectionTransparency == 50, "Dock reflection defaults to half opacity");
     Preferences defaultReflection, savedReflection;
     Check(Decode(R"({"version":1,"enabled":false,"frosted":false,"pinned":[],"added":[]})",
@@ -173,6 +186,7 @@ int main() {
           "Lume can be hidden without removing pinned items");
     {
         Preferences manager;
+        manager.showNotificationArea = false;
         manager.showStartMenu = false;
         manager.controlCenter = false;
         manager.lumeVisible = false;
@@ -214,11 +228,19 @@ int main() {
         tray.controlCenter = false;
         Check(Encode(tray, encoded) && Decode(encoded, reopened, key) && !reopened.controlCenter,
               "control center visibility survives save and restart");
-        Check(DockItemsFor(reopened, {}, {}, key).size() == 3, "control center is absent when its preference is disabled");
+        const auto trayOnly = DockItemsFor(reopened, {}, {}, key);
+        Check(trayOnly.size() == 5 && trayOnly.back().kind == Kind::NotificationArea &&
+              !Movable(trayOnly.back()), "disabling Control Center leaves an independent fixed tray icon");
         Preferences old;
         Check(Decode(R"({"version":1,"enabled":true,"frosted":false,"pinned":[],"added":[],"systemTray":false})", old, key) && old.controlCenter &&
               DockItemsFor(old, {}, {}, key).back().kind == Kind::SystemTray,
               "files from before the control center show it at the right end");
+        const auto both = DockItemsFor(old, {}, {}, key);
+        Check(both.size() == 6 && both[3].kind == Kind::Separator && both[4].kind == Kind::NotificationArea &&
+              both[5].kind == Kind::SystemTray, "older preferences show the two separate system icons by default");
+        old.showNotificationArea = false;
+        Check(Encode(old, encoded) && Decode(encoded, reopened, key) && !reopened.showNotificationArea && reopened.controlCenter &&
+              DockItemsFor(reopened, {}, {}, key).size() == 5, "the tray can be hidden across restarts without hiding Control Center");
         // Minimized-window thumbnails are appended later; the control center moves back to the end.
         auto withWindows = DockItemsFor(old, {}, {}, key);
         withWindows.push_back({Kind::Window, "C:/Apps/a.exe", "A", false});
@@ -228,6 +250,7 @@ int main() {
     }
     {
         Preferences visibility;
+        visibility.showNotificationArea = false;
         visibility.showStartMenu = false;
         Check(visibility.showRunning, "the separate running section is on by default");
         std::string encoded;
@@ -249,6 +272,7 @@ int main() {
     }
     {
         Preferences visibility;
+        visibility.showNotificationArea = false;
         visibility.controlCenter = false;
         visibility.showStartMenu = false;
         visibility.pinned = {pinned[0], "C:\\Users\\a\\Desktop\\WeGame.lnk", pinned[1]};

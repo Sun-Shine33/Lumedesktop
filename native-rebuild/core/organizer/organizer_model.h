@@ -10,6 +10,9 @@ inline constexpr int NewCollectionDefaultWidth=260,NewCollectionDefaultHeight=68
 // Bound serialized input/output resources for damaged data, not item counts.
 inline constexpr std::size_t MaxStateBytes=32*1024*1024;
 inline constexpr const char* DefaultCollectionId="default";
+inline constexpr const char* NewEntriesDefaultCollectionId="d0c00000-0000-4000-8000-000000000003";
+inline constexpr const char* NewEntriesTitle=u8"新增";
+inline constexpr const char* NewEntriesFallbackTitle=u8"新增图标";
 inline constexpr int DefaultIconSpacing=8;
 inline constexpr int MaximumIconSpacing=24;
 enum class ItemKind { File,Folder,Shortcut };
@@ -51,6 +54,7 @@ struct Collection {
     // uses. 0 is the organizer's own set; 1..MaxGlassSlot belong to one more
     // window each, so every window can be tuned on its own.
     int glassSlot=0;
+    bool acrylic=false;
 };
 inline constexpr int MaxGlassSlot=15;
 // Desktop entries that appear after the desktop was organized go to a
@@ -60,8 +64,13 @@ struct NewEntries {
     // False until one desktop scan has been taken as the starting point:
     // what is on the desktop then is not "new".
     bool seeded=false;
-    // The collection new entries are put in; made again when it is gone.
+    // The collection new entries are put in; replaced only when it is gone
+    // or the original default tab is renamed.
     std::string collection;
+    // One-time upgrade migration. Later user grouping changes are preserved.
+    bool defaultTabsMerged=false;
+    // The default tab was renamed or deleted, so the current destination is a replacement.
+    bool replacementCollection=false;
     // Normalized paths that are on the desktop and stay out of every
     // collection: there at the starting point with nowhere to go, or taken out
     // by the user when no desktop tab is left to remember that.

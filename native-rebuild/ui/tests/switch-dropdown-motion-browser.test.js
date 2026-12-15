@@ -9,7 +9,7 @@ import {defaultIslandNotificationPreferences} from '../island-notifications-prot
 function installHost({defaults,theme}) {
   const listeners=new Set(),commands=[];
   let settings={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:theme,interfaceScale:68,
-    balancedMode:false,autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}};
+    performanceSettings:{fullscreenBehavior:'ignore',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}};
   let dock={version:1,type:'dock-state',enabled:false,running:false,material:'liquid-glass',reflection:false,
     systemTray:false,iconScale:95,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:16,
     pinned:0,added:0,launchpadScale:100,launchpadIconScale:100,materialStatus:'inactive',loadStatus:'loaded',error:'',result:'snapshot',saved:false};
@@ -38,7 +38,8 @@ function installHost({defaults,theme}) {
         const [,,key,raw]=command.split('|');island={...island,[key]:raw==='true',result:'applied',saved:true};emit(island);
       },35);
       if(command?.scope==='app-settings')setTimeout(()=>{
-        if(command.action!=='snapshot')settings={...settings,[command.action]:command.value,revision:settings.revision+1};emit(settings);
+        if(command.action==='performanceSettings')settings={...settings,performanceSettings:command.value,revision:settings.revision+1};
+        else if(command.action!=='snapshot')settings={...settings,[command.action]:command.value,revision:settings.revision+1};emit(settings);
       },35);
       if(command?.scope==='island-notifications')setTimeout(()=>{
         if(command.action==='set')notifications={...notifications,preferences:{...notifications.preferences,[command.key]:command.value},
@@ -132,8 +133,9 @@ test('actual management pages animate every switch family and both dropdown impl
         record.component=await sampleSwitch(page,'[data-action="dock-reflection"]',theme+'-component',output);
         record.componentOff=await sampleSwitch(page,'[data-action="dock-reflection"]',theme+'-component-off',output);
         await page.evaluate(()=>motionRegression.navigate('applicationSettings'));
-        record.application=await sampleSwitch(page,'[data-setting="balancedMode"]',theme+'-application',output);
-        record.applicationOff=await sampleSwitch(page,'[data-setting="balancedMode"]',theme+'-application-off',output);
+        await page.locator('[data-settings-section="performance"]').click();
+        record.application=await sampleSwitch(page,'[data-performance-setting="restartAfterLockScreen"]',theme+'-application',output);
+        record.applicationOff=await sampleSwitch(page,'[data-performance-setting="restartAfterLockScreen"]',theme+'-application-off',output);
         record.choice=await sampleMenu(page,'[data-setting="language"] + [data-settings-choice-trigger]','.settings-choice-popup',theme+'-choice',output);
         assert.equal(record.choice.portalled,true,'language dropdown exercises the body portal');
         await page.evaluate(()=>motionRegression.navigate('dynamicIsland'));

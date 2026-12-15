@@ -139,12 +139,14 @@ struct MomentsSession::Impl{
         WidgetShellPorts ports;
         ports.type="moments";ports.windowTitle=L"Lume 时光";
         ports.enable=ui::PageCommand::MomentsEnable;ports.disable=ui::PageCommand::MomentsDisable;
-        ports.liquid=ui::PageCommand::MomentsLiquidGlass;ports.frosted=ui::PageCommand::MomentsFrostedGlass;ports.none=ui::PageCommand::MomentsMaterialNone;
+        ports.liquid=ui::PageCommand::MomentsLiquidGlass;ports.frosted=ui::PageCommand::MomentsFrostedGlass;ports.none=ui::PageCommand::MomentsMaterialNone;ports.acrylic=ui::PageCommand::MomentsAcrylic;
         ports.reset=ui::PageCommand::MomentsReset;
+        ports.scaleFirst=ui::PageCommand::MomentsScaleFirst;ports.scaleLast=ui::PageCommand::MomentsScaleLast;
+        ports.defaultWidth=[this]{return IsSquare(stored.style)?WidgetShell::Square:400;};
         ports.dropFiles=true;
         ports.draw=[this](WidgetCanvas& canvas,float w,float h){Draw(canvas,w,h);};
         ports.menu=[this](HWND owner,POINT point,const widget::Preferences& prefs,bool canCreate){
-            return LumeWidgetMenu::ShowPanel(owner,point,{},L"时光样式",kStyleNames,stored.style,prefs.frosted,prefs.locked,canCreate?L"新建时光":nullptr,prefs.transparent);
+            return LumeWidgetMenu::ShowPanel(owner,point,{},L"时光样式",kStyleNames,stored.style,prefs.frosted,prefs.locked,canCreate?L"新建时光":nullptr,prefs.transparent,true,prefs.acrylic);
         };
         ports.command=[this](UINT command){
             if(command>=LumeWidgetMenu::PanelStyleCommand&&command<LumeWidgetMenu::PanelStyleCommand+kStyles){

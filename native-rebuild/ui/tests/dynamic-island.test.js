@@ -301,6 +301,21 @@ test('display policy lists connected screens and preserves confirmed selection a
   assert.equal(reduce(state,{type:'host',message:snapshot()}).dynamicIsland.screen,1,'older hosts retain the primary-screen default');
 });
 
+test('Island keeps screen model hints in sync when two connected monitors swap indices',()=>{
+  const show=(screen,screenNames)=>{
+    const message=snapshot({screen,screens:[1,2],screenNames});
+    assert.ok(validHostMessage(message));
+    return islandPage(reduce(initialState(),{type:'host',message}),'home');
+  };
+  assert.match(show(2,['Dell','BenQ']),/data-settings-screen-name>屏幕 2 · BenQ<\/p>/);
+  const changed=show(1,['BenQ','Dell']);
+  assert.match(changed,/data-settings-screen-name>屏幕 1 · BenQ<\/p>/);
+  assert.match(changed,/data-island-screen="2"[^>]*title="屏幕 2 · Dell"/);
+  for(const screen of [0,3])assert.match(show(screen,['Dell','BenQ']),/data-settings-screen-name hidden/);
+  assert.match(show(1,['','BenQ']),/data-settings-screen-name hidden/);
+  assert.equal(validHostMessage(snapshot({screen:1,screens:[1,2],screenNames:['BenQ']})),false);
+});
+
 test('animation commands and snapshots validate their bounds and preserve older hosts',()=>{
   const sent=[],bridge=createBridge({postMessage:message=>sent.push(message)});
   for(const value of [100,320,1000])assert.ok(bridge.send('dynamicIsland','hoverDelayMs',value));

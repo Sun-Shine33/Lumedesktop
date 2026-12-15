@@ -20,7 +20,9 @@ public:
     ~TodayTodoSession();
     bool Restore();
     void SetMaterialSelectionHandler(MaterialSelectionHandler);
-    // Native menus target one checklist; page commands continue to target all.
+    void SetGlassHandlers(std::function<void(uint32_t,uint32_t)> copy,std::function<void()> changed);
+    uint32_t SelectedGlassScope()const;
+    // Native menus and the settings page target the checklist they represent.
     std::optional<std::wstring> HandleMaterialSelection(ui::PageCommand, HWND source);
     std::optional<std::wstring> HandlePage(ui::PageCommand);
     // The settings page's 组件颜色: a colour picker over owner.

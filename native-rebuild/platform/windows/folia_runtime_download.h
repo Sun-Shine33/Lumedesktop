@@ -6,8 +6,13 @@
 namespace lume::platform::windows {
 bool FoliaRuntimeAvailable(const std::filesystem::path& executableDirectory,
     const std::filesystem::path& accountsRoot) noexcept;
-// Blocking worker operation. Public errors are cancelled, network, timeout,
-// invalid-response, storage or unavailable. Never opens a window or retries.
+// Remove only the runtime files listed by a retired Folia cache's inventory.
+// Call under the desktop user's account with the resolved application data root.
+void RemoveRetiredFoliaCache(const std::filesystem::path& dataRoot) noexcept;
+// Installer-only cleanup of the former bundled runtime and its descriptor.
+void RemoveRetiredBundledFoliaRuntime(const std::filesystem::path& installRoot) noexcept;
+// Blocking worker operation. In addition to download and storage errors, this
+// can report runtime-integrity, runtime-archive or runtime-archive-unavailable.
 std::filesystem::path EnsureFoliaRuntime(const std::filesystem::path& executableDirectory,
     const std::filesystem::path& accountsRoot, const music::auth::Cancelled& cancelled,
     const std::function<void(std::string_view)>& phase = {});

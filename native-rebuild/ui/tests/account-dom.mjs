@@ -12,7 +12,7 @@ const commands=[],routes=[];
 const bridge={account:(action,fields={})=>{commands.push([action,fields]);return true;},send:(...args)=>commands.push(args)};
 const host=document.querySelector('main'),header=document.querySelector('header');
 const account=mountAccount(host,{bridge});
-const titlebar=mountTitlebar(header,bridge,()=>{}, {onSettings:section=>routes.push(section)});
+const titlebar=mountTitlebar(header,bridge,()=>{}, {onSettings:section=>routes.push(section),onMusic:()=>{}});
 const find=selector=>{const e=document.querySelector(selector);assert.ok(e,selector);return e;};
 const key=(element,value)=>element.dispatchEvent(new KeyboardEvent('keydown',{key:value,bubbles:true,cancelable:true}));
 const input=value=>{const e=find('[data-account-name-input]');e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));return e;};
@@ -217,6 +217,30 @@ try {
   assert.match(find('[data-account-message]').textContent,/宿主未连接/);
   assert.equal(find('[data-account-action="snapshot"]').hidden,false,'初次读取断桥后保留可见重试入口');
   disconnected.dispose();
+  {
+    const recovering=mountAccount(host,{bridge});
+    const recoveringTitlebar=mountTitlebar(header,bridge);
+    const recoveringState=snapshot(1,{status:'restoring',profile:null,error:'network-unavailable'});
+    recovering.handleMessage(recoveringState);recoveringTitlebar.updateAccount(recoveringState);
+    const retry=find('[data-account-action="retryRestore"]');
+    const before=commands.length;
+    assert.equal(find('[data-account-action="login"]').hidden,true);
+    assert.equal(find('[data-account-profile]').hidden,true);
+    assert.match(find('[data-account-status]').textContent,/保留.*重新连接/);
+    assert.match(find('[data-account-message]').textContent,/网络/);
+    assert.match(find('[data-lume-account-label]').textContent,/重新连接/);
+    assert.equal(retry.hidden,false);
+    find('.lume-titlebar__login').click();
+    assert.equal(commands.length,before,'恢复期间标题栏不发起新登录');
+    retry.click();retry.click();
+    assert.deepEqual(commands.slice(before),[['retryRestore',{}]],'重试只提交一次恢复命令');
+    recovering.handleMessage(snapshot(2,{...recoveringState,revision:2,busy:true}));
+    assert.match(find('[data-account-status]').textContent,/正在恢复/);
+    recovering.handleMessage(snapshot(3));
+    assert.equal(retry.hidden,true);
+    assert.equal(find('[data-account-profile]').hidden,false);
+    recovering.dispose();recoveringTitlebar.dispose();
+  }
   const callbackCalls=[];
   const delegated=mountTitlebar(header,bridge,()=>{},{
     onLogin:()=>{callbackCalls.push('login');return true;},

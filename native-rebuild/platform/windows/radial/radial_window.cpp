@@ -1,3 +1,4 @@
+#include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/radial/radial_window.h"
 #include "platform/windows/widget_ui/window_layer_policy.h"
 #include "platform/windows/lume_window_ids.h"
@@ -45,7 +46,7 @@ void RadialWindow::Draw(WidgetCanvas& canvas,int hover){
 }
 struct RadialWindow::Impl {
     HINSTANCE instance;std::function<void(UINT)> action;std::function<void()> changed;
-    HWND window=nullptr;unsigned dpi=96;bool visible=false,frosted=false,transparent=false,menu=false;
+    HWND window=nullptr;unsigned dpi=96;bool visible=false,frosted=false,transparent=false,acrylic=false,menu=false;
     int hover=-1,pressed=-1;
     std::unique_ptr<WidgetCanvas> canvas;WidgetBitmap bitmap;WidgetMaterialRuntime material;
     LayeredSurface surface;
@@ -67,7 +68,7 @@ struct RadialWindow::Impl {
         const int hole=MulDiv(84,static_cast<int>(dpi),96),end=MulDiv(236,static_cast<int>(dpi),96);
         return PublishRegion(window,CreateAnnularRegion({edge,edge,size-edge,size-edge},{hole,hole,end,end}));
     }
-    bool Show(POINT point,bool nextFrosted,bool nextTransparent){
+    bool Show(POINT point,bool nextFrosted,bool nextTransparent,bool nextAcrylic){
         if(!Create())return false;
         const auto selected=MonitorFromPoint(point,MONITOR_DEFAULTTONEAREST);
         MONITORINFO info{};info.cbSize=sizeof(info);if(!GetMonitorInfoW(selected,&info))return false;
@@ -80,18 +81,19 @@ struct RadialWindow::Impl {
         const int y=std::clamp(static_cast<int>(point.y)-size/2,static_cast<int>(info.rcWork.top),static_cast<int>(info.rcWork.bottom)-size);
         if(!SetWindowPos(window,HWND_TOPMOST,x,y,size,size,SWP_NOACTIVATE)||!Region())return false;
         if(!canvas)canvas=std::make_unique<WidgetCanvas>();
-        frosted=nextFrosted;transparent=nextTransparent;hover=pressed=-1;visible=true;
-        if(!Paint(frosted,transparent)){Hide();return false;}
+        frosted=nextFrosted;transparent=nextTransparent;acrylic=nextAcrylic;hover=pressed=-1;visible=true;
+        if(!Paint(frosted,transparent,acrylic)){Hide();return false;}
         ShowWindow(window,SW_SHOWNOACTIVATE);Notify();return true;
     }
-    bool Paint(bool nextFrosted,bool nextTransparent){
-        frosted=nextFrosted;transparent=nextTransparent;if(!window||!visible)return true;
+    bool Paint(bool nextFrosted,bool nextTransparent,bool nextAcrylic){
+        frosted=nextFrosted;transparent=nextTransparent;acrylic=nextAcrylic;if(!window||!visible)return true;
         if(!canvas||!canvas->Begin(320,320,dpi))return false;
-        canvas->AnnularSector(Center,Center,Inner,Outer,0,360,0xffffff,1.f/255);
+        if(acrylic) PaintAcrylic(*canvas,window,glass_scope::Radial,{Center-Outer,Center-Outer,2*Outer,2*Outer},Outer,nullptr,Inner);
+        else { ForgetAcrylicWindow(window); canvas->AnnularSector(Center,Center,Inner,Outer,0,360,0xffffff,1.f/255); }
         RadialWindow::Draw(*canvas,hover);
         if(!canvas->Finish(bitmap))return false;
         if(!surface.Present(window,bitmap))return false;
-        if(transparent){material.Detach();return true;}
+        if(transparent||acrylic){material.Detach();return true;}
         LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window;p.frosted=frosted;p.opticalProfile=1;p.lightForeground=1;
         p.cornerRadius=160;p.innerRadius=76;p.studioScope=lume::platform::windows::glass_scope::Radial;
         BOOL animate=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animate,0);p.reducedMotion=!animate;
@@ -111,7 +113,7 @@ struct RadialWindow::Impl {
                 return TRUE;
             },reinterpret_cast<LPARAM>(window));
         }
-        if(window)ShowWindow(window,SW_HIDE);
+        if(window){ForgetAcrylicWindow(window);ShowWindow(window,SW_HIDE);}
         visible=false;hover=pressed=-1;material.Detach();surface.Release();canvas.reset();bitmap={};Notify();
     }
     void Stop(){Hide();if(window){auto old=window;window=nullptr;DestroyWindow(old);}}
@@ -120,7 +122,7 @@ struct RadialWindow::Impl {
         Gdiplus::GdiplusStartupInput input;ULONG_PTR token=0;
         if(Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok)return;
         menu=true;SetPropW(window,L"LumeRadialMenuActive",reinterpret_cast<HANDLE>(1));
-        const UINT result=LumeWidgetMenu::ShowRadial(window,point,frosted,transparent);
+        const UINT result=LumeWidgetMenu::ShowRadial(window,point,frosted,transparent,true,acrylic);
         RemovePropW(window,L"LumeRadialMenuActive");menu=false;Gdiplus::GdiplusShutdown(token);
         if(result&&action)action(result);
     }
@@ -132,12 +134,13 @@ struct RadialWindow::Impl {
         switch(message){
             case WM_MOUSEACTIVATE:return MA_NOACTIVATE;
             case WM_ERASEBKGND:return 1;
+            case LumeAcrylicChangedMessage:if(self->acrylic&&self->visible)self->Paint(self->frosted,self->transparent,true);return 0;
             case WM_PAINT:{PAINTSTRUCT paint{};BeginPaint(hwnd,&paint);EndPaint(hwnd,&paint);return 0;}
             case WM_NCHITTEST:{POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};ScreenToClient(hwnd,&p);
                 return radial::InRing(static_cast<float>(p.x)*96/self->dpi,static_cast<float>(p.y)*96/self->dpi)?HTCLIENT:HTTRANSPARENT;}
-            case WM_MOUSEMOVE:{const auto hit=self->Hit(l);if(hit!=self->hover){self->hover=hit;self->Paint(self->frosted,self->transparent);}
+            case WM_MOUSEMOVE:{const auto hit=self->Hit(l);if(hit!=self->hover){self->hover=hit;self->Paint(self->frosted,self->transparent,self->acrylic);}
                 TRACKMOUSEEVENT track{};track.cbSize=sizeof(track);track.dwFlags=TME_LEAVE;track.hwndTrack=hwnd;TrackMouseEvent(&track);return 0;}
-            case WM_MOUSELEAVE:self->hover=-1;self->pressed=-1;self->Paint(self->frosted,self->transparent);return 0;
+            case WM_MOUSELEAVE:self->hover=-1;self->pressed=-1;self->Paint(self->frosted,self->transparent,self->acrylic);return 0;
             case WM_LBUTTONDOWN:self->pressed=self->Hit(l);return 0;
             case WM_LBUTTONUP:{const bool screenshot=self->pressed==radial::ScreenshotSlot&&self->Hit(l)==radial::ScreenshotSlot;self->pressed=-1;
                 if(screenshot&&self->action)self->action(Screenshot);return 0;}
@@ -158,10 +161,10 @@ struct RadialWindow::Impl {
 RadialWindow::RadialWindow(HINSTANCE instance,std::function<void(UINT)> action,std::function<void()> changed):impl_(std::make_unique<Impl>(instance,std::move(action),std::move(changed))){}
 RadialWindow::~RadialWindow()=default;
 bool RadialWindow::Create(){return impl_->Create();}
-bool RadialWindow::Show(POINT p,bool frosted,bool transparent){return impl_->Show(p,frosted,transparent);}
+bool RadialWindow::Show(POINT p,bool frosted,bool transparent,bool acrylic){return impl_->Show(p,frosted,transparent,acrylic);}
 void RadialWindow::Hide(){impl_->Hide();}
 void RadialWindow::Stop(){impl_->Stop();}
-bool RadialWindow::Paint(bool frosted,bool transparent){return impl_->Paint(frosted,transparent);}
+bool RadialWindow::Paint(bool frosted,bool transparent,bool acrylic){return impl_->Paint(frosted,transparent,acrylic);}
 HWND RadialWindow::Handle()const{return impl_->window;}
 bool RadialWindow::Visible()const{return impl_->visible;}
 WidgetMaterialState RadialWindow::MaterialState()const{return impl_->material.State();}

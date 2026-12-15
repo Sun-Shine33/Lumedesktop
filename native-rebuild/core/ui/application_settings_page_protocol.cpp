@@ -1,5 +1,6 @@
 #include "core/ui/application_settings_page_protocol.h"
 #include "vendor/nlohmann/json.hpp"
+#include <array>
 #include <set>
 #include <stdexcept>
 
@@ -13,10 +14,15 @@ std::optional<ApplicationSettingsPageCommand> ParseApplicationSettingsPageJson(s
             text.push_back(static_cast<char>(c));
         }
         using Json = nlohmann::json;
-        std::set<std::string> keys;
+        std::array<std::set<std::string>, 3> keys;
         const auto json = Json::parse(text, [&](int depth, Json::parse_event_t event, Json& value) {
-            if (depth > 1 || (event == Json::parse_event_t::key && !keys.insert(value.get<std::string>()).second))
-                throw std::runtime_error("invalid command");
+            if (depth < 0 || depth >= static_cast<int>(keys.size()))
+                throw std::runtime_error("invalid command depth");
+            if (event == Json::parse_event_t::object_start)
+                keys[static_cast<std::size_t>(depth)].clear();
+            if (event == Json::parse_event_t::key &&
+                !keys[static_cast<std::size_t>(depth - 1)].insert(value.get<std::string>()).second)
+                throw std::runtime_error("duplicate command key");
             return true;
         });
         if (!json.is_object() || !json.contains("version") || !json["version"].is_number_integer() ||
@@ -32,7 +38,7 @@ std::optional<ApplicationSettingsPageCommand> ParseApplicationSettingsPageJson(s
         else if (action == "chooseDataDirectory") command.action = ApplicationSettingsAction::ChooseDataDirectory;
         else if (action == "language") { command.action = ApplicationSettingsAction::Language; hasValue = true; }
         else if (action == "uiTheme") { command.action = ApplicationSettingsAction::UiTheme; hasValue = true; }
-        else if (action == "balancedMode") { command.action = ApplicationSettingsAction::BalancedMode; hasValue = true; }
+        else if (action == "performanceSettings") { command.action = ApplicationSettingsAction::PerformanceSettings; hasValue = true; }
         else if (action == "chooseGame") command.action=ApplicationSettingsAction::ChooseGame;
         else if (action == "removeGame") { command.action=ApplicationSettingsAction::RemoveGame; hasValue=true; }
         else if (action == "autostart") { command.action = ApplicationSettingsAction::Autostart; hasValue = true; }
@@ -54,6 +60,26 @@ std::optional<ApplicationSettingsPageCommand> ParseApplicationSettingsPageJson(s
             } else if (command.action == ApplicationSettingsAction::RemoveGame) {
                 if (!value.is_number_unsigned() || value>=16) return {};
                 command.gameIndex=value.get<unsigned>();
+            } else if (command.action == ApplicationSettingsAction::PerformanceSettings) {
+                if (!value.is_object() || value.size() != 8 ||
+                    !value.contains("fullscreenBehavior") || !value["fullscreenBehavior"].is_string() ||
+                    !value.contains("focusBehavior") || !value["focusBehavior"].is_string() ||
+                    !value.contains("batteryBehavior") || !value["batteryBehavior"].is_string() ||
+                    !value.contains("powerSaverBehavior") || !value["powerSaverBehavior"].is_string() ||
+                    !value.contains("remoteDesktopBehavior") || !value["remoteDesktopBehavior"].is_string() ||
+                    !value.contains("restartAfterLockScreen") || !value["restartAfterLockScreen"].is_boolean() ||
+                    !value.contains("displayPausePolicy") || !value["displayPausePolicy"].is_string() ||
+                    !value.contains("algorithm") || !value["algorithm"].is_string()) return {};
+                auto& settings = command.performanceSettings;
+                settings.fullscreenBehavior = value["fullscreenBehavior"].get<std::string>();
+                settings.focusBehavior = value["focusBehavior"].get<std::string>();
+                settings.batteryBehavior = value["batteryBehavior"].get<std::string>();
+                settings.powerSaverBehavior = value["powerSaverBehavior"].get<std::string>();
+                settings.remoteDesktopBehavior = value["remoteDesktopBehavior"].get<std::string>();
+                settings.restartAfterLockScreen = value["restartAfterLockScreen"].get<bool>();
+                settings.displayPausePolicy = value["displayPausePolicy"].get<std::string>();
+                settings.algorithm = value["algorithm"].get<std::string>();
+                if (!application_settings::IsValidPerformanceSettings(settings)) return {};
             } else if (command.action == ApplicationSettingsAction::InterfaceScale ||
                        command.action == ApplicationSettingsAction::PreviewInterfaceScale) {
                 if (!value.is_number_integer() || value < 50 || value > 75) return {};

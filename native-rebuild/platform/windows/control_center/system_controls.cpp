@@ -21,6 +21,7 @@
 #include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.Networking.NetworkOperators.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -36,7 +37,15 @@ namespace Connectivity = winrt::Windows::Networking::Connectivity;
 // --- radios ---------------------------------------------------------------
 std::vector<Radios::Radio> AllRadios() {
     std::vector<Radios::Radio> out;
-    try { for (auto radio : Radios::Radio::GetRadiosAsync().get()) out.push_back(radio); } catch (...) {}
+    try {
+        const auto operation = Radios::Radio::GetRadiosAsync();
+        const auto status = operation.wait_for(std::chrono::seconds(2));
+        if (status == winrt::Windows::Foundation::AsyncStatus::Completed) {
+            for (auto radio : operation.GetResults()) out.push_back(radio);
+        } else if (status == winrt::Windows::Foundation::AsyncStatus::Started) {
+            operation.Cancel();
+        }
+    } catch (...) {}
     return out;
 }
 bool Wireless(Radios::RadioKind kind) {
@@ -429,8 +438,8 @@ State Read(const std::wstring& display, bool readBrightness) {
         for (const auto& radio : radios)
             if (Wireless(radio.Kind()) && radio.State() == Radios::RadioState::On) state.airplaneOn = false;
     }
-    if (state.wifi.on) ReadWifi(state);
     ReadAdapters(state);
+    if (state.wifi.on || (!state.wifi.available && state.wifiAdapter.value_or(false))) ReadWifi(state);
     if (const auto manager = Tethering(state.hotspotReason)) {
         state.hotspotAvailable = true;
         try { state.hotspotOn = manager->TetheringOperationalState() == Operators::TetheringOperationalState::On; } catch (...) {}
@@ -454,7 +463,6 @@ State Read(const std::wstring& display, bool readBrightness) {
     // Checked on every read and cheaply: the taskbar exists. Finding the
     // overflow button (UI Automation, slow, and not ready while Explorer
     // starts) waits for the click, so the row never appears late.
-    state.trayAvailable = FindWindowW(L"Shell_TrayWnd", nullptr) != nullptr;
     return state;
 }
 
@@ -523,7 +531,7 @@ bool SetBrightness(const std::wstring& display, int percent) {
         }
     return false;
 }
-bool OpenTrayOverflow(POINT anchor) {
+bool OpenTrayOverflow(POINT anchor, TrayPlacement placement) {
     const auto started=GetTickCount64();
     const auto finish=[started](bool ok,const char* stage){diag::Log("control-center-tray",std::string(stage)+(ok?" success":" failed")+" elapsed-ms="+std::to_string(GetTickCount64()-started));return ok;};
     const HWND tray=FindWindowW(L"Shell_TrayWnd",nullptr);
@@ -556,8 +564,12 @@ bool OpenTrayOverflow(POINT anchor) {
     MONITORINFO monitor{sizeof(monitor)};
     if(width<=0||height<=0||!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor))return finish(false,"overflow-monitor");
     const auto& work = monitor.rcMonitor;
-    const int left = std::clamp(static_cast<int>(anchor.x) - width / 2, static_cast<int>(work.left), std::max(static_cast<int>(work.left),static_cast<int>(work.right) - width));
-    const int top = std::clamp(static_cast<int>(anchor.y) - height,static_cast<int>(work.top),std::max(static_cast<int>(work.top),static_cast<int>(work.bottom)-height));
+    const int desiredLeft = placement == TrayPlacement::Left ? anchor.x - width :
+        placement == TrayPlacement::Right ? anchor.x : anchor.x - width / 2;
+    const int desiredTop = placement == TrayPlacement::Above ? anchor.y - height :
+        placement == TrayPlacement::Below ? anchor.y : anchor.y - height / 2;
+    const int left = std::clamp(desiredLeft, static_cast<int>(work.left), std::max(static_cast<int>(work.left),static_cast<int>(work.right) - width));
+    const int top = std::clamp(desiredTop,static_cast<int>(work.top),std::max(static_cast<int>(work.top),static_cast<int>(work.bottom)-height));
     if(!SetWindowPos(overflow, HWND_TOPMOST, left, top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE))return finish(false,"overflow-position");
     SetForegroundWindow(overflow);
     return finish(VisibleTrayWindow(overflow),"overflow-visible");

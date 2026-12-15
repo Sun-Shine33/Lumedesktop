@@ -109,7 +109,7 @@ std::string Upper(std::string text) {
 Json Request(const HttpTransport& transport, std::string url, const Cancellation& cancel, bool direct = false) {
     Check(cancel);
     HttpRequest request{std::move(url),
-        {{"Accept", "application/json"}, {"User-Agent", "Lume/1.1.6 (desktop weather)"}},
+        {{"Accept", "application/json"}, {"User-Agent", "Lume/1.1.7 (desktop weather)"}},
         direct ? 4000u : 6000u, LocationMaxBytes};
     request.direct = direct;
     auto reply = transport(request, cancel);
@@ -194,8 +194,10 @@ void WeatherLocation::Persist() {
 }
 LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellation& cancel) {
     if (cancel.Cancelled()) return {{}, ProviderError::Cancelled};
-    if (!ValidCity(city)) return {{}, ProviderError::InvalidLocation};
-    if (city != "auto") return {NamedLocation(city), ProviderError::None};
+    if (city != "auto") {
+        if (auto location = NamedLocation(city)) return {std::move(location), ProviderError::None};
+        return {{}, ProviderError::InvalidLocation};
+    }
     Restore();
     const auto now = clock_();
     if (trusted_ && (now < trusted_->at || now - trusted_->at >= MaxStale)) {
@@ -274,24 +276,31 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
         // A recent system fix outranks any IP result.
         if (trusted_ && trusted_->origin == Origin::Device && now >= trusted_->at && now - trusted_->at < DeviceHold)
             return keep();
-        // An IP result is a proxy exit when its country or UTC offset disagrees with the computer's.
-        const auto plausible = [&](const Json& value, const std::string& timezone) {
+        // Reject IP results that conflict with this computer. Record whether
+        // both checks actually matched, so missing evidence cannot decide a conflict.
+        const auto matchesEnvironment = [&](const Json& value, const std::string& timezone) -> std::optional<bool> {
             auto country = Upper(Field(value, "country_code"));
             if (country.empty()) country = Upper(Field(value, "country"));
-            if (country.size() == 2 && !environment_.countries.empty() &&
+            const bool checkCountry = country.size() == 2 && !environment_.countries.empty();
+            if (checkCountry &&
                 std::find(environment_.countries.begin(), environment_.countries.end(), country) ==
                     environment_.countries.end())
-                return false;
+                return {};
+            bool checksOffset = false;
             if (!timezone.empty() && local_ && environment_.localTime) {
                 const auto there = local_(now, timezone), here = environment_.localTime(now);
                 if (there && here) {
                     const auto a = ParseLocalMinute(*there, 0), b = ParseLocalMinute(*here, 0);
-                    if (a && b && std::llabs(*a - *b) >= 30 * Minute) return false;
+                    if (a && b) {
+                        if (std::llabs(*a - *b) >= 30 * Minute) return {};
+                        checksOffset = true;
+                    }
                 }
             }
-            return true;
+            return checkCountry && checksOffset;
         };
-        std::vector<Location> candidates;
+        struct IpCandidate { Location location; bool verified; };
+        std::vector<IpCandidate> candidates;
         for (const auto* url : {"https://api.ip.sb/geoip", "https://ipinfo.io/json"}) {
             try {
                 const auto value = Request(transport_, url, cancel, true);
@@ -320,25 +329,40 @@ LocationResult WeatherLocation::Resolve(std::string_view city, const Cancellatio
                 // when the provider still returned usable coordinates.
                 if (!latitude || !longitude || (*latitude == 0 && *longitude == 0)) continue;
                 const Location candidate{*latitude, *longitude, name, Field(value, "timezone")};
-                if (!ValidLocation(candidate) || !plausible(value, candidate.timezone)) continue;
-                candidates.push_back(candidate);
+                if (!ValidLocation(candidate)) continue;
+                const auto verified = matchesEnvironment(value, candidate.timezone);
+                if (!verified) continue;
+                candidates.push_back({candidate, *verified});
             } catch (const Cancelled&) { throw; } catch (const std::exception&) {}
             Check(cancel);
         }
         if (candidates.empty()) { pending_.reset(); Persist(); return keep(); }
         // Coordinates without a city are a fallback. A coarse result must
         // not veto or confirm a more specific result from the other provider.
-        if (candidates.size() == 2 && candidates[0].name.empty() != candidates[1].name.empty())
-            candidates.erase(candidates.begin() + (candidates[0].name.empty() ? 0 : 1));
-        const bool agreement = candidates.size() == 2 && DistanceKm(candidates[0], candidates[1]) <= NearKm;
-        Location candidate = candidates.front();
+        if (candidates.size() == 2 && candidates[0].location.name.empty() != candidates[1].location.name.empty())
+            candidates.erase(candidates.begin() + (candidates[0].location.name.empty() ? 0 : 1));
+        const bool agreement = candidates.size() == 2 &&
+            DistanceKm(candidates[0].location, candidates[1].location) <= NearKm;
+        Location candidate = candidates.front().location;
         if (candidates.size() == 2 && !agreement) {
             // Two disagreeing providers are not evidence that the user moved.
             const auto near = std::find_if(candidates.begin(), candidates.end(), [&](const auto& item) {
-                return trusted_ && DistanceKm(trusted_->location, item) <= NearKm;
+                return trusted_ && DistanceKm(trusted_->location, item.location) <= NearKm;
             });
-            if (near == candidates.end()) { pending_.reset(); Persist(); return keep(); }
-            candidate = *near;
+            if (near == candidates.end()) {
+                pending_.reset(); Persist();
+                if (trusted_) return keep();
+                // A first weather reading may use the first verified provider,
+                // but it cannot create a trusted anchor while the cities differ.
+                const auto preferred = std::find_if(candidates.begin(), candidates.end(),
+                    [](const auto& item) { return item.verified; });
+                if (preferred == candidates.end()) return keep();
+                const auto resolved = finish(preferred->location);
+                Check(cancel);
+                if (resolved) return {*resolved, ProviderError::None, true};
+                return keep();
+            }
+            candidate = near->location;
         }
         if (trusted_ && DistanceKm(trusted_->location, candidate) > NearKm && !agreement) {
             if (!pending_ || DistanceKm(*pending_, candidate) > NearKm || now - pendingAt_ < Minute) {

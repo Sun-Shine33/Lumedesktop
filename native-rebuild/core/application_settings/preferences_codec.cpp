@@ -10,27 +10,62 @@ DecodedPreferences DecodePreferences(std::string_view bytes) noexcept {
         if (!json.contains("version") || !json["version"].is_number_integer())
             return {{}, "preferences-invalid"};
         // Version 3 adds interfaceScale, version 4 adds the interface theme,
-        // and version 5 adds the user-controlled update reminder preference.
+        // version 5 adds update reminders, and version 6 adds performance settings.
         if (json["version"] != 1 && json["version"] != 2 && json["version"] != 3 &&
-            json["version"] != 4 && json["version"] != 5)
+            json["version"] != 4 && json["version"] != 5 && json["version"] != 6)
             return {{}, "preferences-version"};
+        const bool current = json["version"] == 6;
         const bool hasDirectory = json.contains("wallpaperDirectory");
         const bool hasScale = json.contains("interfaceScale");
         const bool hasTheme = json.contains("uiTheme");
         const bool hasUpdateReminders = json.contains("updateReminders");
+        const bool hasPerformanceSettings = json.contains("performanceSettings");
+        const bool hasBalancedMode = json.contains("balancedMode");
         if ((json["version"] >= 3 && (!hasScale || !hasDirectory)) ||
             (json["version"] < 3 && hasScale) || (json["version"] >= 4 && !hasTheme) ||
             (json["version"] < 4 && hasTheme) || (json["version"] == 5 && !hasUpdateReminders) ||
-            (json["version"] < 5 && hasUpdateReminders)) return {{}, "preferences-invalid"};
+            (json["version"] < 5 && hasUpdateReminders) ||
+            (current && (!hasUpdateReminders || !hasPerformanceSettings || hasBalancedMode)) ||
+            (!current && (!hasBalancedMode || hasPerformanceSettings))) return {{}, "preferences-invalid"};
         const bool hasGames=json.contains("gamePrograms");
-        if (json.size() != 4u + (hasGames ? 1u : 0u) + (hasDirectory ? 1u : 0u) + (hasScale ? 1u : 0u) +
-                (hasTheme ? 1u : 0u) + (hasUpdateReminders ? 1u : 0u) || !json.at("language").is_string() ||
-            !json.at("balancedMode").is_boolean() || !json.at("autostart").is_boolean())
+        const auto baseKeys = current ? 3u : 4u;
+        if (json.size() != baseKeys + (hasGames ? 1u : 0u) + (hasDirectory ? 1u : 0u) +
+                (hasScale ? 1u : 0u) + (hasTheme ? 1u : 0u) + (hasUpdateReminders ? 1u : 0u) +
+                (hasPerformanceSettings ? 1u : 0u) || !json.at("language").is_string() ||
+            (!current && !json.at("balancedMode").is_boolean()) || !json.at("autostart").is_boolean())
             return {{}, "preferences-invalid"};
         Preferences preferences;
         preferences.language = json["language"].get<std::string>();
-        preferences.balancedMode = json["balancedMode"].get<bool>();
+        if (!current) {
+            preferences.balancedMode = json["balancedMode"].get<bool>();
+            // Preserve the old master switch's fullscreen intent when upgrading.
+            // The new settings retain the screenshot defaults for fresh installs.
+            if (!preferences.balancedMode) preferences.performanceSettings.fullscreenBehavior = "ignore";
+        }
         preferences.autostart = json["autostart"].get<bool>();
+        if (hasPerformanceSettings) {
+            const auto& value = json["performanceSettings"];
+            if (!value.is_object() || value.size() != 8 ||
+                !value.contains("fullscreenBehavior") || !value["fullscreenBehavior"].is_string() ||
+                !value.contains("focusBehavior") || !value["focusBehavior"].is_string() ||
+                !value.contains("batteryBehavior") || !value["batteryBehavior"].is_string() ||
+                !value.contains("powerSaverBehavior") || !value["powerSaverBehavior"].is_string() ||
+                !value.contains("remoteDesktopBehavior") || !value["remoteDesktopBehavior"].is_string() ||
+                !value.contains("restartAfterLockScreen") || !value["restartAfterLockScreen"].is_boolean() ||
+                !value.contains("displayPausePolicy") || !value["displayPausePolicy"].is_string() ||
+                !value.contains("algorithm") || !value["algorithm"].is_string())
+                return {{}, "preferences-invalid"};
+            auto& settings = preferences.performanceSettings;
+            settings.fullscreenBehavior = value["fullscreenBehavior"].get<std::string>();
+            settings.focusBehavior = value["focusBehavior"].get<std::string>();
+            settings.batteryBehavior = value["batteryBehavior"].get<std::string>();
+            settings.powerSaverBehavior = value["powerSaverBehavior"].get<std::string>();
+            settings.remoteDesktopBehavior = value["remoteDesktopBehavior"].get<std::string>();
+            settings.restartAfterLockScreen = value["restartAfterLockScreen"].get<bool>();
+            settings.displayPausePolicy = value["displayPausePolicy"].get<std::string>();
+            settings.algorithm = value["algorithm"].get<std::string>();
+            if (!IsValidPerformanceSettings(settings)) return {{}, "preferences-invalid"};
+        }
         if (hasUpdateReminders) {
             if (!json.at("updateReminders").is_boolean()) return {{}, "preferences-invalid"};
             preferences.updateReminders = json.at("updateReminders").get<bool>();
@@ -72,25 +107,42 @@ DecodedPreferences DecodePreferences(std::string_view bytes) noexcept {
     } catch (...) { return {{}, "preferences-invalid"}; }
 }
 std::string EncodePreferences(const Preferences& preferences) {
-    auto json=nlohmann::json{{"version", 5}, {"language", preferences.language},
-        {"balancedMode", preferences.balancedMode}, {"autostart", preferences.autostart},
+    const auto& performance = preferences.performanceSettings;
+    auto json=nlohmann::json{{"version", 6}, {"language", preferences.language},
+        {"autostart", preferences.autostart},
         {"wallpaperDirectory", preferences.wallpaperDirectory}, {"interfaceScale", preferences.interfaceScale},
-        {"uiTheme", preferences.uiTheme}, {"updateReminders", preferences.updateReminders}};
+        {"uiTheme", preferences.uiTheme}, {"updateReminders", preferences.updateReminders},
+        {"performanceSettings", {{"fullscreenBehavior", performance.fullscreenBehavior},
+            {"focusBehavior", performance.focusBehavior}, {"batteryBehavior", performance.batteryBehavior},
+            {"powerSaverBehavior", performance.powerSaverBehavior},
+            {"remoteDesktopBehavior", performance.remoteDesktopBehavior},
+            {"restartAfterLockScreen", performance.restartAfterLockScreen},
+            {"displayPausePolicy", performance.displayPausePolicy}, {"algorithm", performance.algorithm}}}};
     if (!preferences.gamePrograms.empty()) json["gamePrograms"]=preferences.gamePrograms;
     return json.dump();
 }
 std::wstring SerializeSnapshot(const Snapshot& state) {
-    const auto json = nlohmann::json{{"version", 1}, {"type", "app-settings-state"},
+    const auto& performance = state.preferences.performanceSettings;
+    auto json = nlohmann::json{{"version", 1}, {"type", "app-settings-state"},
         {"revision", state.revision}, {"language", state.preferences.language},
-        {"balancedMode", state.preferences.balancedMode}, {"autostart", state.preferences.autostart},
+        {"performanceSettings", {{"fullscreenBehavior", performance.fullscreenBehavior},
+            {"focusBehavior", performance.focusBehavior}, {"batteryBehavior", performance.batteryBehavior},
+            {"powerSaverBehavior", performance.powerSaverBehavior},
+            {"remoteDesktopBehavior", performance.remoteDesktopBehavior},
+            {"restartAfterLockScreen", performance.restartAfterLockScreen},
+            {"displayPausePolicy", performance.displayPausePolicy}, {"algorithm", performance.algorithm}}},
+        {"autostart", state.preferences.autostart},
         {"updateReminders", state.preferences.updateReminders},
         {"interfaceScale", state.preferences.interfaceScale}, {"gamePrograms", state.preferences.gamePrograms},
         {"uiTheme", state.preferences.uiTheme},
         {"dataDirectory", state.dataDirectory}, {"wallpaperDirectory", state.wallpaperDirectory},
         {"busy", state.busy}, {"error", state.error}, {"update", {
             {"status", state.update.status}, {"version", state.update.version},
-            {"progress", std::clamp(state.update.progress, 0, 100)}}}}.dump(-1, ' ', true);
-    return {json.begin(), json.end()};
+            {"progress", std::clamp(state.update.progress, 0, 100)}}}};
+    if (!state.pendingDataDirectory.empty()) json["pendingDataDirectory"] = state.pendingDataDirectory;
+    if (!state.dataDirectoryError.empty()) json["dataDirectoryError"] = state.dataDirectoryError;
+    const auto encoded = json.dump(-1, ' ', true);
+    return {encoded.begin(), encoded.end()};
 }
 std::optional<std::wstring> StartupCommand(std::wstring_view executable) noexcept {
     try {

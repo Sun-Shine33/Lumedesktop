@@ -176,6 +176,7 @@ std::optional<std::string> EncodeCache(const Snapshot& value) {
             {"hourly", Json::array()}, {"forecast", Json::array()}
         };
         if (value.remainingDay) snapshot["forecastRange"] = "remaining-day";
+        if (value.approximateLocation) snapshot["approximateLocation"] = true;
         if (value.apparentTemperature) snapshot["apparentTemperature"] = *value.apparentTemperature;
         if (value.windSpeed) snapshot["windSpeed"] = *value.windSpeed;
         if(value.windDirection)snapshot["windDirection"]=*value.windDirection;
@@ -208,6 +209,11 @@ std::optional<Snapshot> DecodeCache(std::string_view text, std::string_view city
         result.cityId = Text(input.at("cityId"));
         if (result.cityId != cityId) return {};
         result.cityName = Text(input.at("cityName"));
+        if (input.contains("approximateLocation")) {
+            const auto& approximate = input.at("approximateLocation");
+            if (!approximate.is_boolean() || cityId != "auto") return {};
+            result.approximateLocation = approximate.get<bool>();
+        }
         result.location = ReadLocation(input.at("location"));
         const auto source = Text(input.at("source"));
         if (source != "qweather-page" && source != "met-norway") return {};

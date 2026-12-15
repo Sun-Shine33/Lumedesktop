@@ -6,6 +6,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
+#include <utility>
 
 namespace lume::shell {
 struct ApplicationSettingsTestPorts {
@@ -14,6 +16,7 @@ struct ApplicationSettingsTestPorts {
     std::shared_ptr<application_settings::IUpdateTransport> updates;
     std::wstring executablePath;
     std::shared_ptr<application_settings::IUpdateInstaller> installer;
+    std::function<std::string(const std::string&)> chooseDataDirectory;
 };
 struct ApplicationSettingsOptions {
     std::string preferencesPath;
@@ -25,18 +28,34 @@ struct ApplicationSettingsOptions {
     // Resolves the wallpaper root for a preferred directory (empty follows the
     // program). Called again after a folder is picked.
     std::function<std::string(const std::string&)> wallpaperDirectory;
-    // Stores a chosen user-data folder for the next launch; the shell owns the
-    // persistence so this session stays platform-free.
-    std::function<bool(const std::string&)> setDataDirectory;
+    // The worker returns an error code or writes the confirmed next-launch
+    // directory to the output parameter. An empty output cancels a prior move.
+    std::function<std::string(const std::string&, std::string&)> setDataDirectory;
+    std::string pendingDataDirectory;
+    std::string dataDirectoryError;
 };
 class ApplicationSettingsSession final {
 public:
     using Notify = std::function<void(const std::wstring&)>;
     using UpdateObserver = std::function<void(bool manual, const application_settings::ManifestResult&)>;
     // Construct, issue commands, and destroy on the UI thread.
-    // Construction only reads preferences; applyBalancedMode runs on our worker.
+    // Construction only reads preferences; runtime policy changes run on our worker.
     ApplicationSettingsSession(HINSTANCE, ApplicationSettingsOptions, Notify,
-                               std::function<bool(bool)> applyBalancedMode);
+                               std::function<bool(const application_settings::Preferences::PerformanceSettings&)>
+                                   applyPerformanceSettings);
+    template <typename LegacyApply,
+              std::enable_if_t<std::is_invocable_r_v<bool, LegacyApply&, bool>, int> = 0>
+    ApplicationSettingsSession(HINSTANCE instance, ApplicationSettingsOptions options, Notify notify,
+                               LegacyApply applyBalancedMode)
+        : ApplicationSettingsSession(instance, std::move(options), std::move(notify),
+            std::function<bool(const application_settings::Preferences::PerformanceSettings&)>(
+                [legacy = std::move(applyBalancedMode)](
+                    const application_settings::Preferences::PerformanceSettings& settings) mutable {
+                    if constexpr (std::is_convertible_v<LegacyApply&, bool>) {
+                        if (!legacy) return false;
+                    }
+                    return legacy(settings.fullscreenBehavior == "pause");
+                })) {}
     ~ApplicationSettingsSession();
     ApplicationSettingsSession(const ApplicationSettingsSession&) = delete;
     ApplicationSettingsSession& operator=(const ApplicationSettingsSession&) = delete;
@@ -49,6 +68,7 @@ public:
     std::wstring State() const;
     // Restore 前返回配置意图（新用户默认开启），异步恢复后自启值来自系统读回。
     application_settings::Preferences Preferences() const;
+    application_settings::Preferences::PerformanceSettings PerformanceSettings() const;
     bool BalancedMode() const;
     // UI thread: cancel, stop/wake the runtime dependency, then JoinShutdown.
     // HasWork stays true until the cancelled worker has actually exited.

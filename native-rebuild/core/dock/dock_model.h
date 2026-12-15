@@ -58,12 +58,14 @@ struct Collection {
 struct Preferences {
     bool enabled = false;
     bool frosted = false;
+    bool acrylic = false;
     bool transparent = false;  // no material: a fully transparent bar ("无")
     bool reflection = false;   // mirrored icons below the row
     int reflectionRatio = DefaultReflectionRatio;
     int reflectionTransparency = DefaultReflectionTransparency;
     bool systemTray = false;   // retired status strip; kept only so old files round-trip
     bool controlCenter = true; // Lume control center at the right edge
+    bool showNotificationArea = true;
     bool showRunning = true;   // separate running-app section; pinned running state is retained
     bool runningPreview = false;
     bool animation = false, animateRestore = true, animateLaunch = true, animateClose = true;
@@ -72,6 +74,7 @@ struct Preferences {
     bool launchpadEnabled = true;
     Edge edge = Edge::Bottom;
     int screen = -1;
+    std::string screenIdentity;
     bool summonEnabled = false;
     SummonMode summonMode = SummonMode::Shortcut;
     unsigned summonShortcutCode = DefaultSummonShortcutCode;
@@ -125,7 +128,7 @@ std::vector<Entry> Filter(const std::vector<Entry>&, std::string_view query, con
 int PageCount(std::size_t items);
 std::vector<Entry> PageItems(const std::vector<Entry>&, int page);
 
-enum class Kind { Launchpad, Lume, Pinned, Running, Separator, Collection, Window, SystemTray, StartMenu };
+enum class Kind { Launchpad, Lume, Pinned, Running, Separator, Collection, Window, SystemTray, StartMenu, NotificationArea };
 struct RunningApp {
     std::string executable, name;
     bool asWindows = false;  // shown as its window thumbnails instead of a running icon

@@ -305,11 +305,11 @@ Error MapHttpError(unsigned status, std::string_view body, Target target) {
     // A signed storage PUT has its own authorization, never the account Bearer.
     if (target == Target::AvatarPut) return Error::AvatarUploadFailed;
     if (target == Target::Discovery || target == Target::Jwks) return Error::Service;
-    // A business endpoint's permission failure is not token revocation. Device
-    // eviction is represented explicitly by a verified active=false response.
-    if (status == 403 && target != Target::Token) return Error::Service;
-    if (status == 401 || status == 403) return Error::AuthRequired;
-    if (status == 400) {
+    // Only an explicit OAuth grant rejection is authoritative. A protected
+    // endpoint (or a gateway in front of it) can return 401/403 even while
+    // the issuer's refresh token remains valid. Device eviction is signaled
+    // separately by the verified active=false response.
+    if (target == Target::Token && (status == 400 || status == 401 || status == 403)) {
         try { auto j = StrictJson(body); if (j.value("error", "") == "invalid_grant") return Error::AuthRequired; }
         catch (...) {}
     }

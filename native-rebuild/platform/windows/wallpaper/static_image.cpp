@@ -392,6 +392,8 @@ StaticImageLoad Decode(const std::wstring& localPath, const StaticImageSource* s
     image.height = swapAxes ? targetWidth : targetHeight;
     image.canvasWidth = width;
     image.canvasHeight = height;
+    image.sourceWidth = orientedWidth;
+    image.sourceHeight = orientedHeight;
     const auto pixelCount = static_cast<std::uint64_t>(image.width) * image.height;
     if (!ValidPixels(image.width, image.height) || pixelCount >
         (std::numeric_limits<UINT>::max)() / sizeof(std::uint32_t))

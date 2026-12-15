@@ -1,3 +1,4 @@
+#include "platform/windows/material/acrylic_background.h"
 #include "platform/windows/widget_ui/native_widget_window.h"
 #include "platform/windows/widget_ui/widget_corner.h"
 #include "platform/windows/lume_window_ids.h"
@@ -157,8 +158,7 @@ struct NativeWidgetWindow::State {
     float Height()const{RECT r{};GetClientRect(window,&r);return static_cast<float>(r.bottom)*96/dpi;}
     float CornerRadius(float width,float height)const{
         if(ports.cornerRadius)return std::clamp(ports.cornerRadius(width,height),0.f,std::min(width,height)/2);
-        return std::clamp(widget_corner::Resolve(ports.glassScope,std::max(22.f,std::min(width*.064705882353f,height*.061111111111f))),
-            0.f,std::min(width,height)/2);
+        return widget_corner::PanelRadius(ports.glassScope,width,height);
     }
     bool CloseAt(float x,float y)const{return ports.showCloseButton&&x>=Width()-26&&x<Width()-6&&y>=4&&y<24;}
     bool Paint(){
@@ -175,7 +175,9 @@ struct NativeWidgetWindow::State {
         const float body=ports.materialBottomInset?std::max(1.f,h-static_cast<float>(ports.materialBottomInset(w,h))):h;
         const auto reveal=ports.revealBounds?ports.revealBounds(w,h):std::nullopt;
         const auto pane=reveal.value_or(WidgetRect{0,0,w,body});
-        if(prefs.solid){canvas->Rounded(reveal.value_or(WidgetRect{0,0,w,h}),radius,static_cast<std::uint32_t>(prefs.panelColor),1);}
+        if(!prefs.acrylic) ForgetAcrylicWindow(window);
+        if(prefs.acrylic) PaintAcrylic(*canvas,window,ports.glassScope,pane,radius);
+        else if(prefs.solid){canvas->Rounded(reveal.value_or(WidgetRect{0,0,w,h}),radius,static_cast<std::uint32_t>(prefs.panelColor),1);}
         // A bottom widget (the spectrum) has no hit surface at all: only what it
         // draws catches the mouse, and clicks elsewhere reach the Dock or icons.
         // With a hitShape its frames go to the display window instead.
@@ -220,7 +222,7 @@ struct NativeWidgetWindow::State {
     }
     void UpdateMaterial(){
         if(!window||stopping)return;
-        if(prefs.solid||prefs.transparent||!ports.glass){if(material.State()!=WidgetMaterialState::Detached)material.Detach();return;}
+        if(prefs.acrylic||prefs.solid||prefs.transparent||!ports.glass){if(material.State()!=WidgetMaterialState::Detached)material.Detach();return;}
         LumeMaterialParameters p{};p.size=sizeof(p);p.owner=window;p.frosted=prefs.frosted?1u:0u;
         p.opticalProfile=prefs.frosted?1u:6u;p.lightForeground=1;p.studioScope=ports.glassScope;
         p.cornerRadius=CornerRadius(Width(),Height());
@@ -269,7 +271,7 @@ struct NativeWidgetWindow::State {
         menu=true;
         const auto result=ports.menu?ports.menu(window,point,Bounds()):
             LumeWidgetMenu::ShowActions(window,point,ports.canRefresh,false,false,false,prefs.frosted,ports.glass,prefs.locked,
-                false,0,false,ports.createLabel.empty()?nullptr:ports.createLabel.c_str(),prefs.transparent,ports.supportsNoMaterial);
+                false,0,false,ports.createLabel.empty()?nullptr:ports.createLabel.c_str(),prefs.transparent,ports.supportsNoMaterial,ports.glass,prefs.acrylic);
         menu=false;
         Gdiplus::GdiplusShutdown(token);
         if(stopping||!window)return;
@@ -279,6 +281,7 @@ struct NativeWidgetWindow::State {
             case 1:Action(WidgetAction::Close);break;case 8:Action(WidgetAction::Liquid);break;case 9:Action(WidgetAction::Frosted);break;
             case 10:Action(WidgetAction::Reset);break;case 11:Action(WidgetAction::Settings);break;case 12:Action(WidgetAction::Lock);break;
             case 7:Action(WidgetAction::Transparent);break;
+            case LumeWidgetMenu::AcrylicCommand:Action(WidgetAction::Acrylic);break;
             default:if(result&&ports.menu&&ports.command){const auto callback=ports.command;callback(result,Bounds());}break;
         }
     }
@@ -322,7 +325,12 @@ struct NativeWidgetWindow::State {
             PostMessageW(hwnd,desktop_level::Message(),0,0);
         if(message==WM_WINDOWPOSCHANGED&&!s->stopping){s->SyncDisplay();if(!s->configuring)s->PublishVisibility();}
         if(message==window_layer::ContentVisibilityMessage()) {s->PublishVisibility();return 0;}
-        if(message==WM_NCDESTROY)desktop_level::Forget(hwnd);
+        if(message==WM_NCDESTROY){ForgetAcrylicWindow(hwnd);desktop_level::Forget(hwnd);}
+        if(message==LumeAcrylicChangedMessage){
+            if(!s->stopping&&s->prefs.acrylic&&IsWindowVisible(hwnd))s->Paint();
+            return 0;
+        }
+        if(message==WM_SETTINGCHANGE&&w==SPI_SETDESKWALLPAPER&&s->prefs.acrylic)InvalidateAcrylicWallpaper();
         if(message==widget_corner::Message()){if(!s->stopping&&IsWindowVisible(hwnd))s->Paint();return 0;}
         if(message==desktop_level::Message()){
             if(!s->stopping&&IsWindowVisible(hwnd))desktop_level::Place(hwnd,false);
@@ -393,6 +401,7 @@ struct NativeWidgetWindow::State {
                 if(!s->stopping&&s->ports.event)s->ports.event(hwnd,message,w,l);
                 return 0;
             case WM_MOVE:
+                if(s->prefs.acrylic&&!s->stopping&&!s->configuring)s->Paint();
                 if(!s->stopping&&s->ports.event)s->ports.event(hwnd,message,w,l);
                 return 0;
             case WM_ENTERSIZEMOVE:

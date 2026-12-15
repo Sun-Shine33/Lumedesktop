@@ -8,6 +8,7 @@
 #include <objbase.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -53,6 +54,76 @@ void PrewarmVisibilityRegression(HWND owner){
 LPARAM Point(HWND window,int x,int y){const auto dpi=GetDpiForWindow(window);return MAKELPARAM(MulDiv(x,dpi,96),MulDiv(y,dpi,96));}
 void Click(HWND window,int x,int y){const auto point=Point(window,x,y);SendMessageW(window,WM_LBUTTONDOWN,MK_LBUTTON,point);SendMessageW(window,WM_LBUTTONUP,0,point);Pump();}
 HWND Password(){HWND result=nullptr;EnumThreadWindows(GetCurrentThreadId(),[](HWND window,LPARAM data)->BOOL{wchar_t name[64]{};GetClassNameW(window,name,64);if(std::wstring(name)==L"LumeControlCenterPassword"){*reinterpret_cast<HWND*>(data)=window;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&result));return result;}
+void BluetoothIsolationRegression(HWND owner){
+    std::atomic<int> reads=0,wifiViews=0,wifiScans=0,volume=-1,discoveries=0,active=0,maximum=0,pairs=0,misrouted=0;
+    std::mutex mutex;std::condition_variable wake;int released=0;
+    auto controls=std::make_shared<cc::PanelWorker>([&](auto,const cc::PanelWorker::Job& job){
+        ++reads;
+        if(job.key=="view"&&job.value=="wifi")++wifiViews;
+        if(job.key=="scan")++wifiScans;
+        if(job.key=="volume")volume=job.value.get<int>();
+        if(job.key=="pair"||job.key=="retry-devices")++misrouted;
+        return Json{
+            {"wifi",{{"available",true},{"on",true}}},{"bluetooth",{{"available",true},{"on",true}}},
+            {"audio",{{"available",true},{"volume",volume.load()<0?35:volume.load()},{"muted",false}}},
+            {"brightness",{{"available",false}}},{"accent","#5b7bea"},
+            {"networks",Json::array({{{"ssid","Responsive Wi-Fi"},{"signal",85},{"secured",true},{"known",false}}})}
+        }.dump();
+    });
+    cc::PanelWorker::Generation lastGeneration=0;
+    auto bluetooth=std::make_shared<cc::PanelWorker>([&](auto generation,const cc::PanelWorker::Job& job){
+        if(lastGeneration!=generation){
+            lastGeneration=generation;
+            const auto count=++active;maximum=std::max(maximum.load(),count);const auto scan=++discoveries;
+            std::unique_lock lock(mutex);wake.wait(lock,[&]{return released>=scan;});--active;
+        }
+        if(job.key=="pair"){
+            Check(job.value=="current-device","pairing uses only the current Bluetooth generation");++pairs;
+        }
+        return Json{{"devices",Json::array({{{"id",discoveries.load()==1?"retired-device":"current-device"},
+            {"name","Test Bluetooth device"},{"paired",false},{"canPair",true}}})},{"bluetoothListIncomplete",false}}.dump();
+    });
+    ControlCenterWindow center(controls,{},bluetooth);
+    const auto open=[&]{
+        const auto before=reads.load();
+        Check(center.Toggle(GetModuleHandleW(nullptr),owner,RECT{500,800,540,840},ControlCenterWindow::Material::None),"open the isolated Bluetooth fixture");
+        Wait([&]{return reads.load()>before;},"control snapshot arrives independently");
+    };
+    open();const auto window=center.Handle();
+    Click(window,337,95);Wait([&]{return discoveries.load()==1;},"Bluetooth discovery remains blocked in its own queue");
+    Click(window,32,32);Click(window,160,95);
+    Wait([&]{return wifiViews.load()==1;},"Wi-Fi list opens before Bluetooth discovery completes");
+    RECT bounds{};GetClientRect(window,&bounds);
+    Click(window,308,MulDiv(bounds.bottom,96,GetDpiForWindow(window))-27);
+    Wait([&]{return wifiScans.load()==1;},"Wi-Fi refresh completes while Bluetooth is still blocked");
+    Check(active.load()==1&&discoveries.load()==1,"Wi-Fi actions do not wait for or duplicate Bluetooth discovery");
+    Click(window,32,32);Click(window,233,246);
+    Wait([&]{return volume.load()==75;},"volume controls stay usable during Bluetooth discovery");
+    const auto closing=GetTickCount64();center.Close();
+    Check(GetTickCount64()-closing<200,"closing never joins Bluetooth discovery");
+    Wait([&]{return !controls->Running();},"closing retires the control queue immediately");
+    open();Click(window,337,95);
+    Wait([&]{return bluetooth->Queued()>0;},"reopened Bluetooth page queues its own generation");
+    {std::lock_guard lock(mutex);released=1;}wake.notify_all();
+    Wait([&]{return discoveries.load()==2;},"the next discovery starts after the retired discovery finishes");
+    Click(window,308,73);
+    Check(pairs.load()==0&&maximum.load()==1,"retired devices cannot appear in the reopened page and discovery never overlaps");
+    Click(window,32,32);Click(window,160,95);
+    Wait([&]{return wifiViews.load()==2;},"Wi-Fi stays available after closing and reopening during discovery");
+    {std::lock_guard lock(mutex);released=2;}wake.notify_all();
+    Wait([&]{return !bluetooth->Running();},"leaving Bluetooth retires its queue after the blocked call returns");
+    Click(window,308,73);
+    const auto password=Password();
+    Check(password!=nullptr,"a late Bluetooth result leaves the Wi-Fi network and its connection action intact");
+    SendMessageW(password,WM_CLOSE,0,0);Pump();
+    {std::lock_guard lock(mutex);released=3;}wake.notify_all();
+    Click(window,32,32);Click(window,337,95);
+    Wait([&]{return discoveries.load()==3&&active.load()==0;},"a fresh Bluetooth page receives current devices");Pump(50);
+    Click(window,308,73);Wait([&]{return pairs.load()==1;},"Bluetooth pairing uses the dedicated queue");
+    Check(misrouted.load()==0,"Bluetooth discovery actions stay out of the control queue");
+    center.Close();Wait([&]{return !controls->Running()&&!bluetooth->Running();},"closed panel releases both queues");
+    std::cout<<"BLUETOOTH_ISOLATION_PASS blockedDiscovery=wifiAndVolumeUsable generations=3 concurrentDiscoveries=1 lateResults=discarded pairing=dedicated\n";
+}
 unsigned Children(){unsigned count=0;const auto snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);Check(snapshot!=INVALID_HANDLE_VALUE,"process snapshot");PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);if(Process32FirstW(snapshot,&entry))do{if(entry.th32ParentProcessID==GetCurrentProcessId())++count;}while(Process32NextW(snapshot,&entry));CloseHandle(snapshot);return count;}
 void Shot(HWND window,const std::filesystem::path& path,bool composed=false){RECT rect{};GetClientRect(window,&rect);BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=rect.right;info.bmiHeader.biHeight=-rect.bottom;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;void* pixels=nullptr;
     const auto dc=CreateCompatibleDC(nullptr);const auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);Check(bitmap&&pixels,"capture buffer");const auto old=SelectObject(dc,bitmap);
@@ -86,7 +157,8 @@ void CheckFirstFrames(ControlCenterWindow& center,ULONGLONG opening,unsigned& fr
     do{
         DwmFlush();++frames;
         const auto pixel=[&](int x,int y){return GetPixel(screen,bounds.left+MulDiv(x,dpi,96),bounds.top+MulDiv(y,dpi,96));};
-        if(pixel(5,120)==RGB(30,30,34)||pixel(367,120)==RGB(30,30,34)||pixel(186,422)==RGB(30,30,34))++placeholders;
+        const int bottomSample=MulDiv(bounds.bottom-bounds.top,96,dpi)-10;
+        if(pixel(5,120)==RGB(30,30,34)||pixel(367,120)==RGB(30,30,34)||pixel(186,bottomSample)==RGB(30,30,34))++placeholders;
         const auto glass=GlassSurface(center.Handle());if(glass&&IsWindowVisible(glass)){
             const auto tile=pixel(108,69);const bool controls=std::abs(static_cast<int>(GetRValue(tile))-91)<6&&std::abs(static_cast<int>(GetGValue(tile))-123)<6&&std::abs(static_cast<int>(GetBValue(tile))-234)<6;
             Check(controls,"the first visible glass surface includes the panel controls");
@@ -110,28 +182,35 @@ int main(int argc,char** argv){
     Apartment apartment;
     if(firstFrame){WNDCLASSW wc{};wc.hInstance=GetModuleHandleW(nullptr);wc.lpfnWndProc=BackdropProc;wc.lpszClassName=L"LumeControlCenterFirstFrameBackdrop";RegisterClassW(&wc);}
     const auto owner=CreateWindowExW(firstFrame?WS_EX_TOPMOST|WS_EX_TOOLWINDOW:0,firstFrame?L"LumeControlCenterFirstFrameBackdrop":L"STATIC",L"Control center test owner",WS_POPUP|WS_VISIBLE,20,20,firstFrame?800:400,firstFrame?1040:100,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);Check(owner!=nullptr,"owner window");
-    std::atomic<int> refreshes{0},wifiChanges{0},volume{-1},connections{0},outputs{0},trayCalls{0},pairings{0};std::atomic<bool> wifiOn{true},muted{false},slow{false};
+    std::atomic<int> refreshes{0},wifiChanges{0},volume{-1},connections{0},outputs{0},pairings{0},bluetoothRetries{0},wifiRetries{0};
+    std::atomic<bool> wifiOn{true},muted{false},slow{false},deviceReadFailed{false},wifiRadioMissing{false};
     auto queue=std::make_shared<cc::PanelWorker>([&](auto,const cc::PanelWorker::Job& job){
         if(job.key=="refresh"){++refreshes;if(slow)std::this_thread::sleep_for(std::chrono::milliseconds(700));}
         else if(job.key=="wifi"){wifiOn=job.value.get<bool>();++wifiChanges;}
         else if(job.key=="volume")volume=job.value.get<int>();else if(job.key=="mute")muted=job.value.get<bool>();
         else if(job.key=="connect"){Check(job.value.value("ssid",std::string{})=="Native test network","connect targets the chosen SSID");Check(job.value.value("password",std::string{})=="test-only-password","native password passed only to the fake backend");++connections;}
         else if(job.key=="output"){Check(job.value=="speaker-2","selected endpoint id passed to worker");++outputs;}
-        else if(job.key=="tray"){++trayCalls;}
         else if(job.key=="pair"){Check(job.value=="test-device-id","Bluetooth pairs the selected device");++pairings;}
-        Json state={{"wifi",{{"available",true},{"on",wifiOn.load()},{"ssid","Native test network"},{"signal",80}}},
+        else if(job.key=="retry-devices"){++bluetoothRetries;deviceReadFailed=false;}
+        else if(job.key=="scan")++wifiRetries;
+        Json state={{"wifi",{{"available",!wifiRadioMissing.load()},{"on",wifiOn.load()},{"ssid","Native test network"},{"signal",80}}},
+            {"wifiAdapter",true},
             {"bluetooth",{{"available",true},{"on",true}}},{"hotspot",{{"available",false},{"on",false}}},
             {"airplane",{{"available",true},{"on",false}}},{"audio",{{"available",true},{"volume",volume.load()<0?35:volume.load()},{"muted",muted.load()},{"output",outputs.load()?"speaker-2":"speaker-1"},
                 {"outputs",Json::array({{{"id","speaker-1"},{"name","Speakers"}},{{"id","speaker-2"},{"name","Headphones"}}})}}},
             {"brightness",{{"available",true},{"level",65},{"display","display-1"},{"displays",Json::array({{{"id","display-1"},{"name","Display 1"}}})}}},
-            {"battery",{{"available",false}}},{"tray",true},{"accent","#5b7bea"},
+            {"battery",{{"available",false}}},{"accent","#5b7bea"},
             {"networks",Json::array({{{"ssid","Native test network"},{"signal",80},{"secured",true},{"known",false},{"connected",false}}})}};
-        if(job.key=="tray"){state["trayResult"]=trayCalls.load()>=2;state["trayRequest"]=job.value.value("request",0u);}
-        state["devices"]=Json::array({{{"id","test-device-id"},{"name","Test headset"},{"canPair",pairings.load()==0},{"paired",pairings.load()>0}}});
+        state["bluetoothListIncomplete"]=deviceReadFailed.load();
+        if(wifiRadioMissing.load()){
+            state["wifiListError"]=ERROR_ACCESS_DENIED;
+            state["networks"]=Json::array();
+        }
+        state["devices"]=deviceReadFailed.load()?Json::array():Json::array({{{"id","test-device-id"},{"name","Test headset"},{"canPair",pairings.load()==0},{"paired",pairings.load()>0}}});
         return state.dump();
     });
     const auto children=Children();ULONGLONG firstMs=0;
-    if(!interaction&&!firstFrame&&!fallback)PrewarmVisibilityRegression(owner);
+    if(!interaction&&!firstFrame&&!fallback){PrewarmVisibilityRegression(owner);BluetoothIsolationRegression(owner);}
     {
         std::vector<std::wstring> opened;bool allowLaunch=false;
         ControlCenterWindow center(queue,[&](HWND,const wchar_t* uri){opened.emplace_back(uri);return allowLaunch;});const auto warming=GetTickCount64();Check(center.Prewarm(GetModuleHandleW(nullptr),owner,look),"snapshot prewarm starts asynchronously");
@@ -192,16 +271,26 @@ int main(int argc,char** argv){
         Wait([&]{return connections.load()==1;},"Wi-Fi list connects through the worker");
         Check(!IsWindow(password)&&center.IsOpen(),"password submission returns to the inline Wi-Fi list");
         settingsClick();Pump();Check(opened==std::vector<std::wstring>{L"ms-settings:network-wifisettings",L"ms-settings:network-status",L"ms-settings:"}&&center.IsOpen(),"Wi-Fi settings falls back to Windows Settings and retains the center if no page opens");
+        wifiRadioMissing=true;
+        Click(window,32,32);detailsAt(160);Pump(180);
+        RECT wifiBounds{};GetClientRect(window,&wifiBounds);
+        Click(window,308,MulDiv(wifiBounds.bottom,96,GetDpiForWindow(window))-27);
+        Wait([&]{return wifiRetries.load()==1;},"a known Wi-Fi adapter remains refreshable when the radio state is unavailable");
+        Click(window,329,32);Pump(120);
+        Check(wifiChanges.load()==2,"an unknown Wi-Fi radio cannot be toggled");
+        wifiRadioMissing=false;
         Click(window,32,32);
-        detailsAt(337);Click(window,308,73);Wait([&]{return pairings.load()==1;},"back returns to the main controls and inline Bluetooth can pair");
+        deviceReadFailed=true;
+        detailsAt(337);Pump(180);
+        RECT bounds{};GetClientRect(window,&bounds);
+        Click(window,308,MulDiv(bounds.bottom,96,GetDpiForWindow(window))-27);
+        Wait([&]{return bluetoothRetries.load()==1;},"a failed device list exposes a retry in the Bluetooth details");
+        Pump(120);
+        Click(window,308,73);Wait([&]{return pairings.load()==1;},"the Bluetooth list shows the device after retry and can pair");
         SendMessageW(window,WM_KEYDOWN,VK_ESCAPE,0);Check(center.IsOpen(),"escape returns to the main controls without closing the center");
         detailsAt(337);allowLaunch=true;settingsClick();Pump();Check(opened.back()==L"ms-settings:bluetooth"&&!center.IsOpen(),"Bluetooth settings remains available for more management");
         Check(center.Toggle(GetModuleHandleW(nullptr),owner,RECT{500,800,540,840},look),"reopen after settings");Pump();
         Click(window,90,346);Click(window,90,306);Wait([&]{return outputs.load()==1;},"native output picker selects second endpoint");
-        Click(window,160,395);Wait([&]{return trayCalls.load()==1;},"tray uses the bound worker");Pump(60);
-        Check(center.IsOpen(),"failed tray open retains a visible retry action");
-        Click(window,160,395);Wait([&]{return trayCalls.load()==2&&!center.IsOpen();},"verified tray open dismisses the center");
-        Check(center.Toggle(GetModuleHandleW(nullptr),owner,RECT{500,800,540,840},look),"reopen after tray action");
         center.Close();Check(!center.IsOpen()&&!IsWindowVisible(window),"close hides the native host");Wait([&]{return !queue->Running();},"close unbinds and releases the worker thread");
         const auto idle=refreshes.load();Pump(80);Check(refreshes.load()==idle&&queue->Queued()==0,"closed panel stops all system polling");
         slow=true;Check(center.Toggle(GetModuleHandleW(nullptr),owner,RECT{500,800,540,840},ControlCenterWindow::Material::None),"reopen starts a new worker generation");

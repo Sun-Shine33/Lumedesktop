@@ -69,15 +69,16 @@ struct CountdownSession::Impl{
         WidgetShellPorts ports;
         ports.type="countdown";ports.windowTitle=L"Lume 倒数日";
         ports.enable=ui::PageCommand::CountdownEnable;ports.disable=ui::PageCommand::CountdownDisable;
-        ports.liquid=ui::PageCommand::CountdownLiquidGlass;ports.frosted=ui::PageCommand::CountdownFrostedGlass;ports.none=ui::PageCommand::CountdownMaterialNone;
+        ports.liquid=ui::PageCommand::CountdownLiquidGlass;ports.frosted=ui::PageCommand::CountdownFrostedGlass;ports.none=ui::PageCommand::CountdownMaterialNone;ports.acrylic=ui::PageCommand::CountdownAcrylic;
         ports.reset=ui::PageCommand::CountdownReset;
+        ports.scaleFirst=ui::PageCommand::CountdownScaleFirst;ports.scaleLast=ui::PageCommand::CountdownScaleLast;
         ports.draw=[this](WidgetCanvas& canvas,float w,float h){
             shownDay=today();DrawCountdown(canvas,w,h,countdown::Read(stored.event,shownDay),stored.look);
         };
         ports.menu=[this](HWND owner,POINT point,const widget::Preferences& prefs,bool canCreate){
             // The event is edited on the settings page.
             return LumeWidgetMenu::ShowPanel(owner,point,{},L"倒数日样式",kStyleNames,
-                stored.look.style,prefs.frosted,prefs.locked,canCreate?L"新建倒数日":nullptr,prefs.transparent);
+                stored.look.style,prefs.frosted,prefs.locked,canCreate?L"新建倒数日":nullptr,prefs.transparent,true,prefs.acrylic);
         };
         ports.command=[this](UINT command){
             if(command>=LumeWidgetMenu::PanelStyleCommand&&command<LumeWidgetMenu::PanelStyleCommand+kCountdownStyles){

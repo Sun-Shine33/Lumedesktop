@@ -11,7 +11,7 @@ import {createMusicFontAssets} from './music-font-assets.js';
 import {musicCommand} from './music-runtime-state.js';
 
 export function createMusicRuntime({
-  bridge, content, showNotice, translate, getDefaultBackground, syncDesktopControls,
+  bridge, content, showNotice, translate, getDefaultBackground, syncDesktopControls, onDesktopRender,
   initialDesktopState,initialViewState, onExitFullscreen, onImmersiveChange,
 } = {}) {
   let musicViewState=initialViewState?{...initialViewState}:null, musicViewOpen=false, musicView=null, musicNativeVisible=null;
@@ -140,6 +140,7 @@ export function createMusicRuntime({
     else musicView=mountMusicView(content,{
       snapshot:musicState,providerAccount:musicProviderAccount,library:musicLibraryView(),
       online:musicOnline,localLibrary:musicLibrary,desktopControls:musicDesktop,
+      onDesktopRender,
       onDesktopBack:()=>closeAndNavigate?.(),onExitFullscreen,onImmersiveChange,
       queryFonts:queryAvailableMusicFonts,getFontLabel:family=>musicFontAssets.labelFor(family),
       ensureFont:ensureMusicFont,onFontUpload:uploadMusicFont,queryBackgrounds:queryMusicBackgrounds,
@@ -183,6 +184,7 @@ export function createMusicRuntime({
     updateDefaultBackground(media){musicView?.updateDefaultBackground?.(media);},
     desktopState(){return musicDesktop.state;},
     setDesktopEnabled(value){return musicDesktop.setEnabled(value);},
+    setDesktopMaterial(value){return musicDesktop.setMaterial(value);},
     dispose() {
       close();
       musicProviderAccount.dispose();

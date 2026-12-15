@@ -73,7 +73,7 @@ bool Encode(const State& state,std::string& output){
             }
             Json row={{"id",collection.id},{"version",1},{"title",collection.title},
                 {"bounds",BoundsJson(collection.bounds)},{"enabled",collection.enabled},
-                {"locked",collection.locked},{"frosted",collection.frosted},{"transparent",collection.transparent},
+                {"locked",collection.locked},{"frosted",collection.frosted},{"transparent",collection.transparent},{"acrylic",collection.acrylic},
                 {"mode",collection.mode==Mode::Collapsed?"collapsed":"expanded"},
                 {"layout",collection.layout==Layout::List?"list":"icons"},{"items",std::move(items)}};
             // Written only when set, so files without tab groups keep the
@@ -97,10 +97,12 @@ bool Encode(const State& state,std::string& output){
         if(state.filesRetired)retired.push_back("files");
         if(!retired.empty())document["retiredDesktop"]=std::move(retired);
         const auto& fresh=state.newEntries;
-        if(!fresh.enabled||fresh.seeded||!fresh.collection.empty()||!fresh.ignored.empty()){
+        if(!fresh.enabled||fresh.seeded||!fresh.collection.empty()||!fresh.ignored.empty()||fresh.defaultTabsMerged||fresh.replacementCollection){
             Json row={{"enabled",fresh.enabled},{"seeded",fresh.seeded}};
             if(!fresh.collection.empty())row["collection"]=fresh.collection;
             if(!fresh.ignored.empty())row["ignored"]=fresh.ignored;
+            if(fresh.defaultTabsMerged)row["defaultTabsMerged"]=true;
+            if(fresh.replacementCollection)row["replacementCollection"]=true;
             document["newEntries"]=std::move(row);
         }
         auto encoded=document.dump();
@@ -125,9 +127,17 @@ bool Decode(std::string_view text,State& output,const TextKey& pathKey){
         State state;std::set<std::string> collectionIds;
         if(value.contains("newEntries")){
             const auto& row=value.at("newEntries");
-            if(!HasKeys(row,{"enabled","seeded"},{"collection","ignored"})||!row.at("enabled").is_boolean()||
+            if(!HasKeys(row,{"enabled","seeded"},{"collection","ignored","defaultTabsMerged","replacementCollection"})||!row.at("enabled").is_boolean()||
                 !row.at("seeded").is_boolean())return false;
             state.newEntries.enabled=row.at("enabled").get<bool>();state.newEntries.seeded=row.at("seeded").get<bool>();
+            if(row.contains("defaultTabsMerged")){
+                if(!row.at("defaultTabsMerged").is_boolean())return false;
+                state.newEntries.defaultTabsMerged=row.at("defaultTabsMerged").get<bool>();
+            }
+            if(row.contains("replacementCollection")){
+                if(!row.at("replacementCollection").is_boolean())return false;
+                state.newEntries.replacementCollection=row.at("replacementCollection").get<bool>();
+            }
             if(row.contains("collection")){
                 if(!row.at("collection").is_string())return false;
                 state.newEntries.collection=row.at("collection").get<std::string>();
@@ -152,7 +162,7 @@ bool Decode(std::string_view text,State& output,const TextKey& pathKey){
         }
         for(const auto& input:rows){
             if(!HasKeys(input,{"id","version","title","bounds","enabled","mode","layout","items"},
-                    {"locked","frosted","transparent","parent","active","iconScale","iconSpacing","showNames","accent","desktopRole","dismissed","glassSlot"})||
+                    {"locked","frosted","transparent","acrylic","parent","active","iconScale","iconSpacing","showNames","accent","desktopRole","dismissed","glassSlot"})||
                 input.contains("locked")!=input.contains("frosted")||
                 !input.at("id").is_string()||!input.at("title").is_string()||
                 !input.at("enabled").is_boolean()||!input.at("items").is_array()||
@@ -167,6 +177,8 @@ bool Decode(std::string_view text,State& output,const TextKey& pathKey){
             collection.frosted=input.value("frosted",false);
             if(input.contains("transparent")&&!input.at("transparent").is_boolean())return false;
             collection.transparent=input.value("transparent",false);
+            if(input.contains("acrylic")&&!input.at("acrylic").is_boolean())return false;
+            collection.acrylic=input.value("acrylic",false);
             if(input.contains("accent")){
                 const auto accent=ParseAccent(input.at("accent"));
                 if(!accent)return false;

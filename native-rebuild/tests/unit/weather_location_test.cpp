@@ -62,7 +62,28 @@ void FixedAndCached() {
     auto named = h.Resolve("beijing");
     Expect(named.location && named.location->latitude == 39.9042 &&
         named.location->timezone == "Asia/Shanghai" && h.requests.empty(), "named city never uses IP geolocation");
+    const auto district = h.Resolve("geo-1809103");
+    Expect(district.location && district.location->name == u8"海淀区" &&
+        district.location->latitude == 40.03102 && district.location->longitude == 116.22108 &&
+        district.location->timezone == "Asia/Shanghai" && !district.approximate && h.requests.empty(),
+        "district uses the bundled coordinates directly");
+    const auto taipei = h.Resolve("geo-1668646");
+    Expect(taipei.location && taipei.location->name == u8"大安区" &&
+        taipei.location->latitude == 25.03333 && taipei.location->longitude == 121.53333 &&
+        taipei.location->timezone == "Asia/Shanghai" && !taipei.approximate && h.requests.empty(),
+        "Taiwan district uses its bundled coordinates without IP geolocation");
+    const auto yuenLong = h.Resolve("geo-1818224");
+    Expect(yuenLong.location && yuenLong.location->name == u8"元朗区" &&
+        yuenLong.location->latitude == 22.41667 && yuenLong.location->longitude == 114.05 &&
+        yuenLong.location->timezone == "Asia/Shanghai" && !yuenLong.approximate && h.requests.empty(),
+        "Hong Kong district uses its bundled coordinates without IP geolocation");
+    const auto macau = h.Resolve("geo-11875154");
+    Expect(macau.location && macau.location->name == u8"花地玛堂区" &&
+        macau.location->latitude == 22.213 && macau.location->longitude == 113.54537 &&
+        macau.location->timezone == "Asia/Shanghai" && !macau.approximate && h.requests.empty(),
+        "Macau district uses its bundled coordinates without IP geolocation");
     Expect(h.Resolve("fictional").error == ProviderError::InvalidLocation && h.requests.empty(), "invalid city rejected");
+    Expect(h.Resolve("geo-1").error == ProviderError::InvalidLocation && h.requests.empty(), "unknown district never starts an IP lookup");
     h.replies = {Ip()};
     auto first = h.Resolve();
     Expect(first.location && first.location->name == u8"昆山" &&
@@ -277,8 +298,28 @@ void AccuracyAndTimezone() {
     Expect(result.location && result.location->timezone=="Asia/Shanghai" && h.requests.empty(),"system fix without timezone uses the Windows IANA zone");
 }
 void ProviderAgreementAndStaleBounds() {
-    ChinaHarness conflict;conflict.replies={Beijing(),Kunshan()};
-    Expect(!conflict.Resolve().location,"conflicting first IP results are not presented as a precise city");
+    const auto zhengzhou=IpAt(u8"郑州",34.7599,113.6459,"Asia/Shanghai","CN");
+    const auto shanghai=Good({{"city",u8"上海"},{"loc","31.2222,121.4581"},{"timezone","Asia/Shanghai"},{"country","CN"}});
+    ChinaHarness conflict;conflict.replies={zhengzhou,shanghai};
+    const auto approximate=conflict.Resolve();
+    Expect(approximate.location&&approximate.location->name==u8"郑州"&&approximate.approximate&&!conflict.stored,
+        "distant verified first IP results produce approximate weather without creating a location anchor");
+    ChinaHarness otherCities;
+    otherCities.replies={IpAt(u8"广州",23.1291,113.2644,"Asia/Shanghai","CN"),
+        Good({{"city",u8"北京"},{"loc","39.9042,116.4074"},{"timezone","Asia/Shanghai"},{"country","CN"}})};
+    const auto otherEstimate=otherCities.Resolve();
+    Expect(otherEstimate.location&&otherEstimate.location->name==u8"广州"&&otherEstimate.approximate&&!otherCities.stored,
+        "the fallback uses validated provider results for other distant city pairs too");
+    Harness unverified;unverified.replies={zhengzhou,shanghai};
+    Expect(!unverified.Resolve().location,"distant results need verified country and offset for approximate weather");
+    conflict.replies={shanghai,shanghai};
+    auto confirmed=conflict.Resolve();
+    Expect(confirmed.location&&confirmed.location->name==u8"上海"&&!confirmed.approximate&&conflict.stored,
+        "later corroboration becomes trusted without holding the approximate city");
+    conflict.now+=30*60000;conflict.replies={zhengzhou,Beijing()};
+    auto previous=conflict.Resolve();
+    Expect(previous.location&&previous.location->name==u8"上海"&&!previous.approximate,
+        "distant disagreement cannot replace a trusted location");
     ChinaHarness h;h.replies={Kunshan(),Kunshan()};h.Resolve();
     h.now+=30*60000;h.replies={Beijing(),Beijing()};
     Expect(h.Resolve().location->name==u8"北京","independent agreement confirms a real move on the next refresh");

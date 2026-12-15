@@ -101,7 +101,7 @@ int main()
         PostMessageW(window,WM_KEYDOWN,VK_HOME,1);
         for(int i=0;i<row;++i)PostMessageW(window,WM_KEYDOWN,VK_DOWN,1);
     };
-    const auto selectOrganizer=[&](bool canDelete,bool canRemove,int rootRow,int childRow,UINT expected){
+    const auto selectOrganizer=[&](int rootRow,int childRow,UINT expected){
         bool openedChild=false;
         std::thread menuDriver([&]{
             HWND root=waitForMenu(owner);
@@ -116,19 +116,13 @@ int main()
                 focusRow(target,childRow);
             }
             PostMessageW(target,WM_KEYDOWN,VK_RETURN,1);
-            if(childRow>=0&&expected==0){
-                PostMessageW(target,WM_KEYDOWN,VK_ESCAPE,1);
-                PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
-                return;
-            }
             // If a direct row unexpectedly opens a submenu, end the failed case.
             const auto deadline=GetTickCount64()+2000;
             while(IsWindow(root)&&GetTickCount64()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(2));
             if(HWND child=findOwned(root))PostMessageW(child,WM_KEYDOWN,VK_ESCAPE,1);
             if(IsWindow(root))PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
         });
-        const auto selected=LumeWidgetMenu::ShowOrganizer(owner,{200,200},childRow%2==0,childRow>=2,true,false,
-            canDelete,canRemove);
+        const auto selected=LumeWidgetMenu::ShowOrganizer(owner,{200,200},childRow%2==0,childRow>=2,true,false);
         menuDriver.join();
         if(selected==expected&&(childRow<0||openedChild))return true;
         std::cerr<<"FAIL organizer menu row "<<rootRow<<", child "<<childRow<<", opened submenu "<<openedChild
@@ -137,17 +131,13 @@ int main()
     };
     bool organizerMenus=true;
     for(int option=0;option<4;++option)
-        organizerMenus=selectOrganizer(false,false,0,option,static_cast<UINT>(4+option))&&organizerMenus;
-    organizerMenus=selectOrganizer(false,false,2,0,8)&&organizerMenus;
-    organizerMenus=selectOrganizer(false,false,2,2,LumeWidgetMenu::OrganizerMaterialNone)&&organizerMenus;
-    organizerMenus=selectOrganizer(false,false,3,0,0)&&organizerMenus; // Both deletion choices are disabled on the background.
-    organizerMenus=selectOrganizer(false,false,4,-1,11)&&organizerMenus;
-    organizerMenus=selectOrganizer(false,false,5,-1,12)&&organizerMenus;
-    organizerMenus=selectOrganizer(false,false,6,-1,1)&&organizerMenus;
-    organizerMenus=selectOrganizer(true,true,3,0,LumeWidgetMenu::OrganizerRemoveIcon)&&organizerMenus;
-    organizerMenus=selectOrganizer(true,true,3,1,LumeWidgetMenu::OrganizerDeleteIcon)&&organizerMenus;
-    // For an icon from outside the desktop, Down skips the disabled recycling action.
-    organizerMenus=selectOrganizer(false,true,3,1,LumeWidgetMenu::OrganizerRemoveIcon)&&organizerMenus;
+        organizerMenus=selectOrganizer(0,option,static_cast<UINT>(4+option))&&organizerMenus;
+    organizerMenus=selectOrganizer(1,-1,3)&&organizerMenus;
+    organizerMenus=selectOrganizer(2,0,8)&&organizerMenus;
+    organizerMenus=selectOrganizer(2,2,LumeWidgetMenu::OrganizerMaterialNone)&&organizerMenus;
+    organizerMenus=selectOrganizer(3,-1,11)&&organizerMenus;
+    organizerMenus=selectOrganizer(4,-1,12)&&organizerMenus;
+    organizerMenus=selectOrganizer(5,-1,1)&&organizerMenus;
 
     const auto selectBeforeClose=[&](const char* label,const std::function<UINT()>& show,UINT expected){
         std::atomic<UINT> selected{0};
@@ -207,7 +197,7 @@ int main()
     };
     compactMenus=checkMaterialMenu("almanac",[&]{return LumeWidgetMenu::ShowActions(owner,{200,200},false,false,false,false,false,true,false,false,0,false,L"新建黄历",true);},1,3,2,7)&&compactMenus;
     compactMenus=checkMaterialMenu("today todo",[&]{return LumeWidgetMenu::ShowTodayTodo(owner,{200,200},false,true,false,true,false,false,true);},1,4,3,7)&&compactMenus;
-    compactMenus=checkMaterialMenu("notes",[&]{return LumeWidgetMenu::ShowNotes(owner,{200,200},false,false);},1,2,0,9)&&compactMenus;
+    compactMenus=checkMaterialMenu("notes",[&]{return LumeWidgetMenu::ShowNotes(owner,{200,200},false,false);},1,3,0,LumeWidgetMenu::AcrylicCommand)&&compactMenus;
     {
         std::thread menuDriver([&]{
             if(HWND root=waitForMenu(owner)){
@@ -251,9 +241,67 @@ int main()
     compactMenus=selectBeforeClose("radial",[&]{return LumeWidgetMenu::ShowRadial(owner,{200,200},false);},11)&&compactMenus;
     compactMenus=selectBeforeClose("notes",[&]{return LumeWidgetMenu::ShowNotes(owner,{200,200},false,false);},12)&&compactMenus;
     compactMenus=selectBeforeClose("today todo",[&]{return LumeWidgetMenu::ShowTodayTodo(owner,{200,200},false,true,true,false,false,false);},12)&&compactMenus;
+
+    bool weatherMenus=true;
+    bool openedProvince=false,openedCity=false,openedDistrict=false;
+    std::thread weatherDriver([&]{
+        HWND root=waitForMenu(owner);
+        if(!root)return;
+        focusRow(root,3);PostMessageW(root,WM_KEYDOWN,VK_RIGHT,1);
+        HWND province=waitForMenu(root);
+        if(!province){PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);return;}
+        openedProvince=true;
+        focusRow(province,0);PostMessageW(province,WM_KEYDOWN,VK_RIGHT,1);
+        HWND city=waitForMenu(province);
+        if(!city){PostMessageW(province,WM_KEYDOWN,VK_ESCAPE,1);PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);return;}
+        openedCity=true;
+        focusRow(city,1);PostMessageW(city,WM_KEYDOWN,VK_RIGHT,1);
+        HWND district=waitForMenu(city);
+        if(!district){
+            PostMessageW(city,WM_KEYDOWN,VK_ESCAPE,1);
+            PostMessageW(province,WM_KEYDOWN,VK_ESCAPE,1);
+            PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
+            return;
+        }
+        openedDistrict=true;
+        focusRow(district,1);PostMessageW(district,WM_KEYDOWN,VK_RETURN,1);
+        const auto deadline=GetTickCount64()+2000;
+        while(IsWindow(root)&&GetTickCount64()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if(IsWindow(district))PostMessageW(district,WM_KEYDOWN,VK_ESCAPE,1);
+        if(IsWindow(city))PostMessageW(city,WM_KEYDOWN,VK_ESCAPE,1);
+        if(IsWindow(province))PostMessageW(province,WM_KEYDOWN,VK_ESCAPE,1);
+        if(IsWindow(root))PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
+    });
+    const auto weatherCommand=LumeWidgetMenu::ShowWeather(owner,{200,200},0,false,false,nullptr,false,false,false,"auto");
+    weatherDriver.join();
+    const auto weatherLocation=LumeWidgetMenu::WeatherLocationFromCommand(weatherCommand);
+    if(!openedProvince||!openedCity||!openedDistrict||!weatherLocation||*weatherLocation!="geo-1783650"||
+        LumeWidgetMenu::WeatherLocationFromCommand(LumeWidgetMenu::WeatherLocationCommandFirst-1)){
+        std::cerr<<"FAIL weather province/city/district selection: province "<<openedProvince<<", city "<<openedCity
+            <<", district "<<openedDistrict
+            <<", command "<<weatherCommand<<", location "<<(weatherLocation?*weatherLocation:"<none>")<<'\n';
+        weatherMenus=false;
+    }
+    std::thread weatherRefreshDriver([&]{
+        HWND root=waitForMenu(owner);
+        if(!root)return;
+        focusRow(root,2);PostMessageW(root,WM_KEYDOWN,VK_RETURN,1);
+        const auto deadline=GetTickCount64()+2000;
+        while(IsWindow(root)&&GetTickCount64()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if(IsWindow(root))PostMessageW(root,WM_KEYDOWN,VK_ESCAPE,1);
+    });
+    const auto weatherRefreshCommand=LumeWidgetMenu::ShowWeather(owner,{200,200},0,false,false,nullptr,false,false,false,"auto");
+    weatherRefreshDriver.join();
+    if(weatherRefreshCommand!=2){
+        std::cerr<<"FAIL weather refresh command: expected 2, got "<<weatherRefreshCommand<<'\n';
+        weatherMenus=false;
+    }
     DestroyWindow(owner);
-    if(!organizerMenus||!compactMenus)return 1;
+    if(!organizerMenus||!compactMenus||!weatherMenus)return 1;
 	std::cout << "PASS organizer display choices, background and icon menus, and desktop-only recycling\n";
 	std::cout << "PASS component context menus omit reset and retain their compact trailing actions\n";
+	std::cout << "PASS weather menu selects a district through province and city submenus\n";
 	return 0;
 }

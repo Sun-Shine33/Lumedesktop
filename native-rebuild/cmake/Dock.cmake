@@ -11,7 +11,7 @@ lume_enable_native_warnings(lume-dock-runtime)
 add_library(lume-dock-session STATIC apps/shell/dock_session.cpp)
 target_include_directories(lume-dock-session PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_definitions(lume-dock-session PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_link_libraries(lume-dock-session PUBLIC lume-dock-runtime lume-platform-windows PRIVATE lume-minimize-animation-runtime gdiplus shell32 ole32 uuid iphlpapi imm32)
+target_link_libraries(lume-dock-session PUBLIC lume-dock-runtime lume-platform-windows PRIVATE lume-minimize-animation-runtime gdiplus shell32 ole32 uuid iphlpapi imm32 windowscodecs)
 lume_enable_native_warnings(lume-dock-session)
 
 # Control center opened from the Dock's right end (native panel + system controls).

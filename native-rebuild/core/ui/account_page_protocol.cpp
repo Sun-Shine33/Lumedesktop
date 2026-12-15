@@ -10,6 +10,7 @@ std::optional<AccountPageCommand> ParseAccountPageJson(std::wstring_view text) n
         const auto action = j["action"].get<std::string>();
         AccountPageCommand command;
         if (action == "snapshot") command.action = AccountAction::Snapshot;
+        else if (action == "retryRestore") command.action = AccountAction::RetryRestore;
         else if (action == "login") command.action = AccountAction::Login;
         else if (action == "cancelLogin") command.action = AccountAction::CancelLogin;
         else if (action == "logout") command.action = AccountAction::Logout;

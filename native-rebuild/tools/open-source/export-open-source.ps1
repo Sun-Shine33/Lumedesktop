@@ -64,7 +64,7 @@ foreach ($excluded in @('native-rebuild\tools\release\publish-release.ps1',
 }
 
 Copy-Item -LiteralPath (Join-Path $destination 'native-rebuild\ui\music-effects\reference\licenses\Folia-AGPL-3.0.txt') -Destination (Join-Path $destination 'LICENSE')
-foreach ($name in @('README.md', 'BUILDING.md', 'THIRD-PARTY.md')) {
+foreach ($name in @('README.md', 'BUILDING.md', 'CHANGELOG.md', 'THIRD-PARTY.md')) {
     Copy-Item -LiteralPath (Join-Path $destination "native-rebuild\tools\open-source\$name") -Destination (Join-Path $destination $name)
 }
 @('build-artifacts/', 'native-rebuild/build/', 'native-rebuild/out/', 'native-rebuild/.vs/',

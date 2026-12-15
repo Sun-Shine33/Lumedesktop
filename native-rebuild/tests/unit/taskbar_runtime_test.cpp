@@ -744,6 +744,17 @@ bool DiagnosticReportRegression() {
     Check(!ReadTaskbarCoreDiagnostics(file, 123, 456).valid, "stale success cannot outlive its status heartbeat");
     { std::ofstream out(file, std::ios::binary | std::ios::trunc); out << "{partial"; }
     Check(!ReadTaskbarCoreDiagnostics(file, 123, 456).valid, "partial report remains pending");
+    write(sample);
+    {
+        const auto writer = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+            nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        Check(writer != INVALID_HANDLE_VALUE, "hold the in-place writer open");
+        Check(!ReadTaskbarCoreDiagnostics(file, 123, 456).valid,
+              "a report being written is pending without reading partial JSON");
+        CloseHandle(writer);
+        Check(ReadTaskbarCoreDiagnostics(file, 123, 456).valid,
+              "the next report read recovers after the writer closes");
+    }
     {
         std::atomic_bool cancel{false};
         TaskbarCoreTimings limits; limits.startTimeoutMs = 2000; limits.readySettleMs = 0;

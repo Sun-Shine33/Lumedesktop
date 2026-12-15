@@ -964,7 +964,7 @@ for (const width of [1536,390]) {
       ]) {
         await page.evaluate(language=>window.emitHost({version:1,type:"app-settings-state",
           revision:(window.noticeLanguageRevision=(window.noticeLanguageRevision || 0)+1),
-          language,balancedMode:true,autostart:false,busy:false,error:"",
+          language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,busy:false,error:"",
           update:{status:"idle",version:"",progress:0}}),language);
         for (const [index,error] of ["WALLPAPER_DOWNLOAD_STATS_FAILED","WALLPAPER_DOWNLOAD_STATS_QUOTA"].entries()) {
           await page.evaluate(error=>{
@@ -989,7 +989,7 @@ for (const width of [1536,390]) {
         await page.keyboard.press("Escape");
       }
       await page.evaluate(()=>window.emitHost({version:1,type:"app-settings-state",
-        revision:++window.noticeLanguageRevision,language:"zh-CN",balancedMode:true,autostart:false,busy:false,error:"",
+        revision:++window.noticeLanguageRevision,language:"zh-CN",performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,busy:false,error:"",
         update:{status:"idle",version:"",progress:0}}));
       await page.locator('.wallpaper-card[data-wallpaper-id="official-b"]').click();
       await page.locator('[data-wallpaper-panel="settings"]').click();

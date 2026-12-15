@@ -126,6 +126,12 @@ int main(){
         auto reply=session.HandlePage(PageCommand::MomentsEnable,nullptr);
         Expect(reply&&session.Running()&&Has(*reply,L"\"type\":\"moments-state\"")&&Has(*reply,L"\"items\":[]")&&
             Has(*reply,L"\"interval\":8")&&Has(*reply,L"\"style\":\"1\"")&&session.Snapshot().width==400,"turned on: an empty strip");
+        reply=session.HandlePage(Plus(PageCommand::MomentsScaleFirst,100),nullptr);
+        Expect(reply&&Has(*reply,L"\"saved\":true")&&session.Snapshot().width==600&&session.Snapshot().height==285,
+            "the strip grows to 150 percent");
+        reply=session.HandlePage(Plus(PageCommand::MomentsScaleFirst,50),nullptr);
+        Expect(reply&&Has(*reply,L"\"saved\":true")&&session.Snapshot().width==400&&session.Snapshot().height==190,
+            "100 percent restores the strip's default size");
         Expect(!session.Add({L"C:\\notes.txt",L""}),"what cannot be shown is not added");
         Expect(session.Add({first.wstring(),second.wstring(),first.wstring()})&&session.Items().size()==2,"two files are added, the repeat is not");
         Expect(!session.Add({second.wstring()}),"a file that is there already is not added again");
@@ -140,6 +146,12 @@ int main(){
         Expect(session.Current()!=shown,"then the next one is shown");
         reply=session.HandlePage(PageCommand::MomentsStyleLast,nullptr);
         Expect(reply&&Has(*reply,L"\"style\":\"2\"")&&session.Snapshot().width==190&&session.Snapshot().height==190,"the square style makes the window square");
+        reply=session.HandlePage(Plus(PageCommand::MomentsScaleFirst,100),nullptr);
+        Expect(reply&&Has(*reply,L"\"saved\":true")&&session.Snapshot().width==285&&session.Snapshot().height==285,
+            "the square grows to 150 percent");
+        reply=session.HandlePage(Plus(PageCommand::MomentsScaleFirst,50),nullptr);
+        Expect(reply&&Has(*reply,L"\"saved\":true")&&session.Snapshot().width==190&&session.Snapshot().height==190,
+            "100 percent restores the square's default size");
         Expect(session.HandlePage(PageCommand::MomentsShuffleOn,nullptr).has_value(),"shuffle is switched on");
         reply=session.HandlePage(PageCommand::MomentsRemoveFirst,nullptr);
         Expect(reply&&session.Items().size()==1&&session.Items()[0]==second.wstring(),"the first file is taken out");

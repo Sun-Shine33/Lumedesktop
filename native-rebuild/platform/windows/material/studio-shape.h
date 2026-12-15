@@ -282,7 +282,7 @@ struct ControlConstants {
   float glare[4] = {};   // angle (rad), factor, range, hardness
   float glare2[4] = {};  // convergence, opposite factor, Fresnel factor, Fresnel range
   float edge[4] = {};    // Fresnel hardness, dark edge factor, width (CSS px), range
-  float edge2[4] = {};   // dark edge fade, softness (CSS px), lighting
+  float edge2[4] = {};   // dark edge fade, softness (CSS px), lighting, neutral outer shadow
   float shadow[4] = {};  // factor, expand (CSS px), offset of the shadow shape (CSS px, y up)
 };
 

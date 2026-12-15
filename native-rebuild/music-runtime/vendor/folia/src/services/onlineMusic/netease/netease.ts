@@ -184,6 +184,7 @@ const eitherSignal = (caller: AbortSignal | null | undefined, limit: AbortSignal
 // an answer. 'online': a song's address or a collection's tracks, with the limit of online requests.
 const fetchWithCreds = async (endpoint: string, options: RequestInit = {}, limit?: 'sign-in' | 'online') => {
   const base = await getApiBase();
+  options.signal?.throwIfAborted();
   const url = `${base}${endpoint}`;
   // Ensure we send credentials to persist session (cookies)
   const defaultOptions: RequestInit = {
@@ -222,7 +223,8 @@ const fetchWithCreds = async (endpoint: string, options: RequestInit = {}, limit
       if (!anonCookie && !endpoint.startsWith('/register/anonimous')) {
         try {
           // The registration is part of the request it is made for: it gets the same limit.
-          const register = (signal?: AbortSignal) => fetch(`${base}/register/anonimous?timestamp=${Date.now()}`, signal ? { signal } : undefined).then(r => r.json());
+          const register = (signal = options.signal ?? undefined) => fetch(`${base}/register/anonimous?timestamp=${Date.now()}`,
+            signal ? { signal: eitherSignal(options.signal, signal) } : undefined).then(r => r.json());
           const anonRes = await (limit === 'online' ? withOnlineRequestLimit(register, NETEASE_ONLINE_REQUEST_LIMIT_MS) : register());
           if (anonRes && typeof anonRes.cookie === 'string' && anonRes.cookie) {
             anonCookie = anonRes.cookie;
@@ -243,6 +245,7 @@ const fetchWithCreds = async (endpoint: string, options: RequestInit = {}, limit
   }
 
   const target = endpoint.split('?')[0];
+  options.signal?.throwIfAborted();
   const send = async (signal?: AbortSignal) => {
     let res: Response;
     try {
@@ -933,6 +936,10 @@ export const neteaseApi = {
 
   getLyric: async (id: number) => {
     return fetchWithCreds(`/lyric/new?id=${id}`);
+  },
+
+  getLegacyLyric: async (id: number) => {
+    return withOnlineRequestLimit(signal => fetchWithCreds(`/lyric?id=${id}`, { signal }), 4000);
   },
 
   getChorus: async (id: number) => {

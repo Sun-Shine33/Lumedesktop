@@ -39,7 +39,9 @@ int main() {
     for (const auto command : {
         C::Invalid, C::Ready, C::IslandEnable, C::IslandResetAppearance,
         C::DockEnable, C::DockReset, C::CalendarEnable, C::CalendarReset,
-        C::IslandMaterialNone, C::DockNoMaterial, C::CalendarSolid, C::TodayTodoSolid
+        C::IslandMaterialNone, C::DockNoMaterial, C::CalendarSolid, C::TodayTodoSolid,
+        C::DockAcrylic, C::CalendarAcrylic, C::TodayTodoAcrylic, C::ClockMaterialAcrylic,
+        C::IslandMaterialAcrylic, C::OrganizerAcrylic, C::RadialAcrylic
     }) {
         Expect(!ShouldRequestMaterialCaptureAccess(command, false, MaterialCaptureAccessPromptRequired),
                "restore, enable, reset and non-glass commands do not request consent");
@@ -59,7 +61,7 @@ int main() {
     choice.Begin(C::IslandMaterialLiquid);
     Expect(choice.Replace(C::DockFrostedGlass), "a later glass selection replaces the pending command");
     Expect(choice.Finish() == C::DockFrostedGlass, "only the latest glass choice is applied");
-    for (const auto command : {C::IslandMaterialNone, C::DockNoMaterial, C::CalendarSolid, C::TodayTodoSolid}) {
+    for (const auto command : {C::IslandMaterialNone, C::DockNoMaterial, C::CalendarSolid, C::TodayTodoSolid, C::DockAcrylic}) {
         choice.Begin(C::DockFrostedGlass);
         Expect(choice.Replace(command), "a non-glass material selection replaces the pending glass choice");
         Expect(choice.Finish() == command && !choice.Finish(),

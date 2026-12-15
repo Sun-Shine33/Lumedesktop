@@ -4,7 +4,10 @@
 #include "core/organizer/desktop_organization.h"
 #include "core/ui/page_bridge.h"
 #include <windows.h>
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <vector>
 namespace lume::platform::windows { struct OrganizerLayout; }
 namespace lume::shell {
 namespace detail {
@@ -20,9 +23,10 @@ public:
     // Drags files out to other programs; true when they were released over the
     // Windows desktop, which takes the icons back out of the organizer.
     using DragTargets=std::function<bool(HWND,const std::vector<std::wstring>&)>;
+    using ShellContextMenu=std::function<bool(HWND,POINT,const std::vector<std::wstring>&)>;
     OrganizerSession(HINSTANCE,std::string,Notify,std::function<void()> settings,
         settings::IFileStore* files=nullptr,OpenTarget open={},DragTargets drag={},bool automaticDesktop=false,
-        std::vector<std::wstring> desktopRoots={});
+        std::vector<std::wstring> desktopRoots={},ShellContextMenu shellContextMenu={});
     ~OrganizerSession();
     bool Restore();
     void SetMaterialSelectionHandler(MaterialSelectionHandler);

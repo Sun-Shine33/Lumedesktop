@@ -15,6 +15,8 @@ constexpr std::size_t kStyleCount = 12;
 constexpr int kMaterialNone = 0;
 constexpr int kMaterialLiquid = 1;
 constexpr int kMaterialFrosted = 2;
+constexpr int kMaterialAcrylic = 3;
+constexpr int kMinScalePercent = 40;
 struct Appearance {
     int x = 789;
     int y = 348;
@@ -25,14 +27,34 @@ struct Appearance {
     bool locked = false;
     int material = kMaterialNone;
     bool legacySize = false;
+    // Both zero until the user resizes a card. Explicit dimensions are in DIP.
+    int width = 0;
+    int height = 0;
 };
+constexpr int kCardMinExtent = 76;  // A legacy 152-DIP card at the minimum 50% scale.
+constexpr int kCardMaxExtent = 720;
+constexpr bool ValidCardExtent(int extent) { return extent >= kCardMinExtent && extent <= kCardMaxExtent; }
+constexpr float DefaultCardExtent(const Appearance& appearance) {
+    return (appearance.legacySize ? 152.0f : 190.0f) * (static_cast<float>(appearance.scale) / 100.0f);
+}
+constexpr float CardWidth(const Appearance& appearance) {
+    return appearance.width ? static_cast<float>(appearance.width) : DefaultCardExtent(appearance);
+}
+constexpr float CardHeight(const Appearance& appearance) {
+    return appearance.height ? static_cast<float>(appearance.height) : DefaultCardExtent(appearance);
+}
 // Create asks for another time widget; like OpenSettings it is answered by
 // the widget's session, not its controller.
-enum class ActionType { Enable, SelectStyle, Scale, Position, Color, Lock, Reset, Center, OpenSettings, Material, CenterHorizontal, Create };
-struct Action { ActionType type; int value = 0; int secondary = 0; };
+enum class ActionType { Enable, SelectStyle, Scale, Position, Color, Lock, Reset, Center, OpenSettings, Material, CenterHorizontal, Create, Bounds, ScaleAndPosition };
+struct Action { ActionType type; int value = 0; int secondary = 0; int width = 0; int height = 0; int scale = 0; };
 using Profiles = std::array<Appearance, kStyleCount>;
 constexpr std::size_t Index(Style style) { return static_cast<std::size_t>(style); }
 constexpr bool IsCard(Style style) { return Index(style) >= Index(Style::AnalogClassic) && Index(style) < kStyleCount; }
+constexpr int CurrentScalePercent(const Appearance& appearance, Style style) {
+    const bool usesLegacyDefault = appearance.legacySize &&
+        (!IsCard(style) || (appearance.width == 0 && appearance.height == 0));
+    return usesLegacyDefault ? ((appearance.scale * 8 + 50) / 100) * 10 : appearance.scale;
+}
 constexpr bool Retired(Style style) { return style == Style::SevenSegment || style == Style::Pixel; }
 // The style shown for a saved one. Names still parse to their own slot: the
 // settings file lists a profile under every name, retired ones included.
@@ -42,7 +64,7 @@ constexpr bool ShowsSeconds(Style style) {
         style == Style::AnalogClassic || style == Style::AnalogMinimal || style == Style::AnalogSquare;
 }
 constexpr bool ValidMaterial(Style style, int material) {
-    return Index(style) < kStyleCount && material >= kMaterialNone && material <= kMaterialFrosted;
+    return Index(style) < kStyleCount && material >= kMaterialNone && material <= kMaterialAcrylic;
 }
 inline bool ValidStyle(std::string_view value) {
     return value == "welfare" || value == "mond" || value == "insideDream" || value == "sevenSegment" ||
@@ -76,8 +98,9 @@ inline const char* StyleName(Style style) {
 }
 inline bool ValidAppearance(const Appearance& value) {
     return value.x >= -32768 && value.x <= 32767 && value.y >= -32768 && value.y <= 32767 &&
-        value.scale >= 50 && value.scale <= 300 && value.scale % 10 == 0 &&
+        value.scale >= kMinScalePercent && value.scale <= 300 && value.scale % 10 == 0 &&
         value.color >= 0 && value.color <= 0xffffff && value.alpha >= 0 && value.alpha <= 255 &&
-        value.material >= kMaterialNone && value.material <= kMaterialFrosted;
+        value.material >= kMaterialNone && value.material <= kMaterialAcrylic &&
+        ((value.width == 0 && value.height == 0) || (ValidCardExtent(value.width) && ValidCardExtent(value.height)));
 }
 }  // namespace lume::clock

@@ -1,4 +1,3 @@
-import {enterMusic, leaveMusic} from "./music-navigation.js";
 import {initialIslandState,reduceIslandState,unavailableIslandState} from './island-state.js';
 import {dockAnimationDurationDefault,dockReflectionDefaults,dockSummonModeDefault,dockSummonShortcutDefault} from './dock.js';
 import {initialSystemFeatureState,reduceSystemFeatureState,unavailableSystemFeatureState} from './system-feature-state.js';
@@ -13,7 +12,6 @@ const leavingWallpaperEngagement = (state,view) => state.view==="wallpaperDetail
 export const initialState = () => ({
   view: "home",
   history: [],
-  musicReturn: null,
   slide: 0,
   query: "",
   clock: { enabled: false, style: "welfare", material: "none" },
@@ -43,7 +41,7 @@ export const initialState = () => ({
   spectrumError:"",
   spectrumLoadStatus:"fresh",
   resourceSnapshot:null,
-  todayTodo:{enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190},
+  todayTodo:{enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190,instance:1,instances:1},
   todayTodoStatus:"loading",todayTodoError:"",todayTodoLoadStatus:"fresh",todayTodoMaterialStatus:"inactive",
   almanac: {enabled:false,running:false,locked:false,material:"frosted-glass",width:400,height:190},
   almanacStatus:"loading",
@@ -67,12 +65,12 @@ export const initialState = () => ({
   ...initialSystemFeatureState(),
   radial:{enabled:false,running:false,visible:false,material:"liquid-glass",shortcutCode:9},
   radialStatus:"loading",radialError:"",radialLoadStatus:"fresh",radialMaterialStatus:"inactive",
-  dock:{enabled:false,running:false,material:"liquid-glass",reflection:false,...dockReflectionDefaults,screen:1,screenCount:1,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:dockAnimationDurationDefault,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,summonEnabled:false,summonMode:dockSummonModeDefault,summonShortcutCode:dockSummonShortcutDefault,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:0,added:0},
+  dock:{enabled:false,running:false,material:"liquid-glass",reflection:false,...dockReflectionDefaults,screen:1,screenCount:1,showRunning:true,runningPreview:false,animation:false,animateRestore:true,animateLaunch:true,animateClose:true,animationDuration:dockAnimationDurationDefault,showStartMenu:true,launchpadEnabled:true,edge:'bottom',systemTray:false,showNotificationArea:true,summonEnabled:false,summonMode:dockSummonModeDefault,summonShortcutCode:dockSummonShortcutDefault,summonHotkeyRegistered:false,iconScale:100,position:50,positionMode:'center',positionOffset:0,bottomOffset:0,iconSpacing:10,launchpadScale:100,launchpadIconScale:100,pinned:0,added:0},
   dockStatus:"loading",dockError:"",dockLoadStatus:"fresh",dockMaterialStatus:"inactive",
   ...initialIslandState(),
   wallpaper:{revision:-1,status:"idle",error:"",loadStatus:"fresh",playerAvailable:false,
     catalogStatus:"idle",catalogError:"",catalog:[],library:[],likedIds:[],displays:[],
-    download:{id:"",status:"idle",received:0,total:0,error:""},pauseFullscreen:false},
+    download:{id:"",status:"idle",received:0,total:0,error:""},downloadQueue:[],pauseFullscreen:false},
   wallpaperStatus:"loading",wallpaperRequestRevision:null,wallpaperCatalogRequested:false,
   wallpaperEngagement:emptyWallpaperEngagement(),
   wallpaperAccount:{revision:-1,status:"signed-out",id:""},
@@ -112,7 +110,7 @@ const views = [
   "dynamicIsland",
   "search",
   "wallpaperDetail",
-  "music",
+  "musicDesktop",
   "applicationSettings",
   "unavailable",
 ];
@@ -154,26 +152,17 @@ export function reduce(state, event) {
       return {...state,wallpaperBrowse:{...state.wallpaperBrowse,[key]:{...state.wallpaperBrowse[key],page:event.page}}};
     }
     case "navigate":
-      if (event.view === "music") return enterMusic(state.view==="wallpaperDetail"
-        ? {...state,wallpaperEngagement:leavingWallpaperEngagement(state,"music")} : state);
-      if (state.view === "music" && event.view !== "applicationSettings") {
-        const panel={...leaveMusic(state),history:[...(state.musicReturn?.history || []),state.musicReturn?.view || "home"]};
-        return views.includes(event.view)?{...panel,view:event.view,musicReturn:null,
-          query:event.query ?? panel.query,wallpaperSearchPage:event.query!==undefined?1:panel.wallpaperSearchPage}:state;
-      }
+      if(event.view==="musicDesktop"&&state.view==="musicDesktop")return state;
       return views.includes(event.view)
         ? {
             ...state,
             view: event.view,
             wallpaperEngagement:leavingWallpaperEngagement(state,event.view),
             history: [...state.history, state.view],
-            musicReturn:state.view === "music" && event.view !== "applicationSettings" ? null : state.musicReturn,
             query: event.query ?? state.query,
             wallpaperSearchPage:event.query !== undefined ? 1 : state.wallpaperSearchPage,
           }
         : state;
-    case "music-leave":
-      return leaveMusic(state);
     case "back":
       {
         const view=state.history.at(-1) || "home";
@@ -182,7 +171,6 @@ export function reduce(state, event) {
         view,
         wallpaperEngagement:leavingWallpaperEngagement(state,view),
         history: state.history.slice(0, -1),
-        musicReturn:view==="music"?state.musicReturn:null,
       };
       }
     case "carousel":
@@ -234,10 +222,10 @@ export function reduce(state, event) {
         const failed=!!m.error||m.loadStatus==="failed";
         const pending=state.dockStatus==="saving"&&m.result==="snapshot"&&!failed;
         const {enabled,running,material,reflection,systemTray,iconScale,position,bottomOffset,iconSpacing,pinned,added}=m;
-        return {...state,dock:{enabled,running,material,reflection,screen:m.screen??1,screenCount:m.screenCount??1,
+        return {...state,dock:{enabled,running,material,reflection,screen:m.screen??1,screenCount:m.screenCount??1,...(m.screenNames?{screenNames:m.screenNames}:{}),
           reflectionRatio:m.reflectionRatio??dockReflectionDefaults.reflectionRatio,
           reflectionTransparency:m.reflectionTransparency??dockReflectionDefaults.reflectionTransparency,
-          showRunning:m.showRunning??true,runningPreview:m.runningPreview??false,animation:m.animation??false,animateRestore:m.animateRestore??true,animateLaunch:m.animateLaunch??true,animateClose:m.animateClose??true,animationDuration:m.animationDuration??dockAnimationDurationDefault,showStartMenu:m.showStartMenu??true,launchpadEnabled:m.launchpadEnabled??true,edge:m.edge??'bottom',systemTray,summonEnabled:m.summonEnabled??false,summonMode:m.summonMode??dockSummonModeDefault,summonShortcutCode:m.summonShortcutCode??dockSummonShortcutDefault,summonHotkeyRegistered:m.summonHotkeyRegistered??false,iconScale,position,positionMode:m.positionMode??'center',positionOffset:m.positionOffset??0,bottomOffset,iconSpacing,launchpadScale:m.launchpadScale??100,launchpadIconScale:m.launchpadIconScale??100,pinned,added},
+          showRunning:m.showRunning??true,runningPreview:m.runningPreview??false,animation:m.animation??false,animateRestore:m.animateRestore??true,animateLaunch:m.animateLaunch??true,animateClose:m.animateClose??true,animationDuration:m.animationDuration??dockAnimationDurationDefault,showStartMenu:m.showStartMenu??true,launchpadEnabled:m.launchpadEnabled??true,edge:m.edge??'bottom',systemTray,showNotificationArea:m.showNotificationArea??true,summonEnabled:m.summonEnabled??false,summonMode:m.summonMode??dockSummonModeDefault,summonShortcutCode:m.summonShortcutCode??dockSummonShortcutDefault,summonHotkeyRegistered:m.summonHotkeyRegistered??false,iconScale,position,positionMode:m.positionMode??'center',positionOffset:m.positionOffset??0,bottomOffset,iconSpacing,launchpadScale:m.launchpadScale??100,launchpadIconScale:m.launchpadIconScale??100,pinned,added},
           dockError:m.error,dockLoadStatus:m.loadStatus,dockMaterialStatus:m.materialStatus,
           dockStatus:pending?"saving":failed?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle"};
       }
@@ -281,7 +269,8 @@ export function reduce(state, event) {
           catalog:m.catalog ? m.catalog.map(item=>({...item})) : state.wallpaper.catalog,
           library:m.library ? m.library.map(item=>({...item})) : state.wallpaper.library,
           likedIds:m.likedIds ? [...m.likedIds] : state.wallpaper.likedIds,
-          displays:m.displays.map(display=>({...display})),download:{...m.download}},
+          displays:m.displays.map(display=>({...display})),download:{...m.download},
+          downloadQueue:m.downloadQueue ? [...m.downloadQueue] : []},
           wallpaperStatus:failed?"error":pending?"saving":"idle",
           wallpaperRequestRevision:pending?state.wallpaperRequestRevision:null,
           wallpaperDisplay:selected?.id || ""};
@@ -300,6 +289,7 @@ export function reduce(state, event) {
           weatherError:m.error,weatherLoadStatus:m.loadStatus,weatherMaterialStatus:m.materialStatus,
           weatherStatus:pending?"saving":m.error||m.loadStatus==="failed"?"error":m.saved?"saved":m.loadStatus==="recovered"?"recovered":"idle",
           weatherData:{loading:m.loading,error:m.weatherError,cacheWriteFailed:m.cacheWriteFailed,hasWeather:m.hasWeather,systemLocation:m.systemLocation,
+            approximateLocation:m.approximateLocation??false,
             source:m.source,fetchedAt:m.fetchedAt,sourceUpdatedAt:m.sourceUpdatedAt,validAt:m.validAt,remainingDay:m.remainingDay}};
       }
       if(["pomodoro-state","countdown-state","moments-state"].includes(m.type)) {
@@ -314,7 +304,7 @@ export function reduce(state, event) {
         const scope=m.type==="todayTodo-state"?"todayTodo":m.type==="almanac-state"?"almanac":"performance";
         const pending=state[`${scope}Status`]==="saving" && m.result==="snapshot";
         const {enabled,running,locked,material,width,height}=m;
-        const many=scope==="todayTodo"?{}:{instance:m.instance,instances:m.instances};
+        const many={instance:m.instance??1,instances:m.instances??1};
         const look={...(scope==="performance"?{style:m.style,color:m.color}:scope==="todayTodo"?{color:m.color}:{}),...many};
         return {...state,[scope]:{enabled,running,locked,material,width,height,...look},
           [`${scope}Error`]:m.error,[`${scope}LoadStatus`]:m.loadStatus,[`${scope}MaterialStatus`]:m.materialStatus,

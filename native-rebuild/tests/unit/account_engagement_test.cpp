@@ -235,6 +235,9 @@ int main() {
     invalidated.Restore();
     Until([&] { return invalidated.SignedIn(); }, "member recording fixture restored");
     http->wallpaperStatus = 401;
+    // A business endpoint returning 401 forces refresh; only the issuer's
+    // explicit rejection of that refresh is authoritative sign-out.
+    http->auth.invalidGrant = true;
     invalidated.RecordWallpaperDownload("official-a", source);
     Until([&] { return !invalidated.HasWork(); }, "invalidated recording releases account and work");
     bool expiredRecordingNotice = false;
@@ -246,6 +249,7 @@ int main() {
         "account-invalidating recording failure still reports media-independent notice");
     invalidated.Shutdown();
     http->wallpaperStatus = 200;
+    http->auth.invalidGrant = false;
     unsigned browserRequests = 0;
     options.openBrowser = [&](std::wstring_view) { ++browserRequests; return true; };
     shell::AccountSession guest(GetModuleHandleW(nullptr), options, {});

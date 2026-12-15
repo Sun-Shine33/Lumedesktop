@@ -17,8 +17,10 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <shlobj.h>
 #include <string_view>
 #include <tuple>
+#include <wrl/client.h>
 
 using namespace lume::platform::windows;
 using lume::dock::Item;
@@ -104,7 +106,7 @@ LPARAM BeginDragBy(const DockWindow& dock, std::size_t index, int pixels) {
 int OrganizerDragScenario() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Check(SUCCEEDED(OleInitialize(nullptr)), "initialize organizer drag fixture OLE");
-    unsigned pins = 0, opensWithFiles = 0;
+    unsigned pins = 0, opensWithFiles = 0, discarded = 0;
     std::vector<std::string> imported;
     DockWindowPorts ports;
     ports.drop = [&](const std::vector<std::string>& paths, std::size_t) {
@@ -114,6 +116,7 @@ int OrganizerDragScenario() {
     ports.dropOnto = [&](const std::vector<std::string>&, const Item&) {
         ++opensWithFiles; return true;
     };
+    ports.discard = [&](const Item&) { ++discarded; };
     ports.publishSlots = false;
     DockWindow dock(GetModuleHandleW(nullptr), std::move(ports));
     DockAppearance look; look.transparent = true;
@@ -145,6 +148,27 @@ int OrganizerDragScenario() {
     Pump();
     Check(!OverProgram({120, 120}) && !OverOrganizer({120, 120}),
           "ordinary same-process surfaces remain excluded from organizer file drops");
+    SetPropW(ordinary, lume::window_ids::DesktopShelfProp, reinterpret_cast<HANDLE>(1));
+    OrganizerDropTarget shelf;
+    POINT importedAt{};
+    std::vector<std::string> shelfPaths;
+    Check(shelf.Attach(ordinary, {}, [&](const std::vector<std::string>& paths, POINT at) {
+        shelfPaths = paths;
+        importedAt = at;
+        return true;
+    }), "attach the Organizer receiver to the fixture shelf");
+    const auto start = IconAt(dock, 0);
+    POINT end{120, 120};
+    ScreenToClient(dock.Handle(), &end);
+    const auto release = MAKELPARAM(end.x, end.y);
+    SendMessageW(dock.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, start);
+    SendMessageW(dock.Handle(), WM_MOUSEMOVE, MK_LBUTTON, release);
+    SendMessageW(dock.Handle(), WM_LBUTTONUP, 0, release);
+    Check(shelfPaths == std::vector<std::string>{"C:\\LumeDragFixture\\existing.exe"} &&
+          importedAt.x == 40 && importedAt.y == 40 && discarded == 0 && pins == 1,
+          "dragging from the Dock adds its source to the Organizer at the release point without unpinning");
+    shelf.Detach();
+    Check(!OrganizerDropTarget::ShelfAt({120, 120}), "detached shelf no longer receives direct drops");
     DestroyWindow(ordinary);
     dock.Stop();
     OleUninitialize();
@@ -192,6 +216,97 @@ int IsolatedOrganizerDrag() {
     CloseDesktop(desktop);
     return failures ? 1 : static_cast<int>(code);
 }
+void SystemItemDrops() {
+    const std::string binPath = "C:/Lume/bin.lnk";
+    const std::vector<Item> binItems{{Kind::Launchpad, {}, "Launchpad", false}, {Kind::Lume, {}, "Lume", true, 0},
+                                     {Kind::Pinned, "C:/Apps/a.exe", "A", false, 0}, {Kind::Pinned, binPath, "Bin", false, 1}};
+    std::vector<std::string> recycled,pinned;std::string discarded;std::size_t placed=99;
+    DockWindowPorts binPorts;
+    binPorts.place=[&](std::size_t i,std::size_t,std::size_t){placed=i;};
+    binPorts.drop=[&](const std::vector<std::string>& paths,std::size_t){pinned=paths;return true;};
+    binPorts.acceptsDrop=[&](const Item& item){return item.path==binPath;};
+    binPorts.dropOnto=[&](const std::vector<std::string>& paths,const Item&){recycled=paths;return true;};
+    binPorts.discard=[&](const Item& item){discarded=item.path;};
+    DockWindow bin(GetModuleHandleW(nullptr), binPorts);
+    Check(bin.Show(binItems, false), "recycle bin dock shows");Pump(600);
+    RECT icon = bin.IconBounds(3);
+    const POINT binCentre{(icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2};
+    const auto highlighted = [&] {
+        const auto& pixels = bin.IconLayerBitmap().pixels;
+        return std::any_of(pixels.begin(), pixels.end(), [](std::uint32_t pixel) {
+            return (pixel >> 24) > 150 && (pixel & 0xff) > ((pixel >> 16) & 0xff) + 45;
+        });
+    };
+    Check(bin.DragHover(binCentre) && bin.DragSlot() == DockWindow::None && bin.CollectionTarget() == binPath,
+          "a file over the bin highlights it instead of opening a gap");
+    Check(bin.Paint() && highlighted(), "the icon layer draws the drop affordance");
+    bin.DragLeave();
+    Check(bin.Paint() && !highlighted(), "drag leave clears the drop affordance");
+    Check(bin.DropPathsAt({"C:/tmp/x.txt"}, binCentre) && recycled.size() == 1, "files dropped on the bin go to the bin");
+    Check(bin.Paint() && !highlighted(), "queuing alone does not draw success feedback");
+    bin.CompleteRecycle(binPath, false);
+    Check(bin.Paint() && !highlighted(), "a failed file operation does not draw success feedback");
+    Check(bin.DropPathsAt({"C:/tmp/x.txt"}, binCentre), "a later drop can still queue after failure");
+    bin.CompleteRecycle(binPath, true);
+    Check(bin.Paint() && highlighted(), "recycling successfully draws completion feedback");
+    Pump(550);
+    Check(!highlighted(), "the completion feedback clears after settling");
+    // Exercise the registered OLE targets using Explorer's data object
+    // with a native This PC item, rather than a synthetic file path.
+    Microsoft::WRL::ComPtr<IDataObject> data;
+    PIDLIST_ABSOLUTE desktop=nullptr,computer=nullptr;
+    const bool resolved=SUCCEEDED(SHGetSpecialFolderLocation(nullptr,CSIDL_DESKTOP,&desktop))&&desktop&&
+        SUCCEEDED(SHGetKnownFolderIDList(FOLDERID_ComputerFolder,0,nullptr,&computer))&&computer;
+    if(resolved) {
+        PCUITEMID_CHILD children[]{reinterpret_cast<PCUITEMID_CHILD>(computer)};
+        Check(SUCCEEDED(SHCreateDataObject(desktop,1,children,nullptr,IID_PPV_ARGS(&data))),"create native This PC drag payload");
+    }
+    CoTaskMemFree(computer);CoTaskMemFree(desktop);
+    Check(data!=nullptr,"resolve native This PC drag payload");
+    const auto enterAndDrop=[&](HWND destination,POINT point,auto&& checkEnter){
+        Microsoft::WRL::ComPtr<IDropTarget> target(reinterpret_cast<IDropTarget*>(GetPropW(destination,L"OleDropTargetInterface")));
+        Check(target!=nullptr,"drop goes through the window's registered OLE target");
+        if(!target||!data)return false;
+        DWORD effect=DROPEFFECT_LINK;
+        const POINTL screen{point.x,point.y};
+        const bool accepted=SUCCEEDED(target->DragEnter(data.Get(),0,screen,&effect))&&effect==DROPEFFECT_LINK;
+        Check(accepted,"Windows system location is accepted for direct drag");
+        if(!accepted){target->DragLeave();return false;}
+        checkEnter();
+        effect=DROPEFFECT_LINK;
+        return SUCCEEDED(target->Drop(data.Get(),0,screen,&effect))&&effect==DROPEFFECT_LINK;
+    };
+    Check(enterAndDrop(bin.Handle(),binCentre,[&]{
+        Check(bin.DragSlot()!=DockWindow::None&&bin.CollectionTarget().empty(),"system drag opens a pinning gap over the Recycle Bin");
+    }),"direct drop pins This PC even over the Recycle Bin");
+    Check(pinned.size()==1&&IsManagedShellLocationShortcut(pinned.front())&&
+        dock_sources::ShortcutTarget(pinned.front())=="::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"&&
+        recycled==std::vector<std::string>{"C:/tmp/x.txt"},"Dock keeps the shell location out of the recycle callback");
+    {
+        LaunchpadPorts popupPorts;
+        std::vector<std::string> received;
+        popupPorts.dropIntoCollection=[&](const std::vector<std::string>& paths,const std::string& id) {
+            if(id!="system-items")return false;
+            received=paths;
+            return true;
+        };
+        LaunchpadWindow popup(GetModuleHandleW(nullptr),std::move(popupPorts),LaunchpadWindow::Presentation::CollectionPopup);
+        popup.SetCollection("system-items","System items");
+        Check(popup.Show(bin.ScreenBounds(),false,lume::dock::Edge::Bottom,true),"open the Dock collection");
+        popup.Settle();
+        RECT bounds{};
+        GetWindowRect(popup.Handle(),&bounds);
+        Check(enterAndDrop(popup.Handle(),{(bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2},[]{}),
+            "the open Dock collection accepts a direct Windows system-item drop");
+        Check(!pinned.empty()&&received==pinned,"the open collection receives the same shell location as the Dock");
+        popup.Stop();
+    }
+    Pump(400);
+    const RECT a = bin.IconBounds(2);
+    DragBy(bin, 2, binCentre.x - (a.left + a.right) / 2);Pump(400);
+    Check(discarded == "C:/Apps/a.exe" && placed == 99, "a Dock icon dragged onto the bin leaves the Dock");
+    bin.Stop();
+}
 }  // namespace
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--organizer-drag-only") return IsolatedOrganizerDrag();
@@ -204,7 +319,12 @@ int main(int argc, char** argv) {
         const auto bin=ShellLocationShortcut(L"::{645FF040-5081-101B-9F08-00AA002F954E}");
         const auto pc=ShellLocationShortcut(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}");
         Check(bin&&pc&&dock_sources::IsRecycleBin(*bin)&&!dock_sources::IsRecycleBin(*pc)&&!dock_sources::IsRecycleBin("C:\\Windows\\notepad.exe"),"recycle bin shortcut recognised");
-        Check(!dock_sources::Recycle(nullptr,{*bin}),"the recycle bin never recycles itself");
+        if(bin)Check(dock_sources::Recycle(nullptr,{*bin}).empty(),"the recycle bin never recycles itself");
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--system-items-only") {
+        SystemItemDrops();
+        CoUninitialize();
+        return failures ? 1 : 0;
     }
     const std::vector<Item> items{{Kind::Launchpad, {}, "Launchpad", false}, {Kind::Lume, {}, "Lume", true, 0},
                                   {Kind::Pinned, "C:\\Apps\\a.exe", "A", true, 0}, {Kind::Pinned, "C:\\Apps\\b.exe", "B", false, 1},
@@ -512,30 +632,7 @@ int main(int argc, char** argv) {
         Check(trayActivated == 3, "clicking the control center tile activates it");
         trayDock.Stop();
     }
-    {   // The Recycle Bin: files dropped on it go to dropOnto; a Dock icon dragged onto it is discarded.
-        const std::string binPath = "C:/Lume/bin.lnk";
-        const std::vector<Item> binItems{{Kind::Launchpad, {}, "Launchpad", false}, {Kind::Lume, {}, "Lume", true, 0},
-                                         {Kind::Pinned, "C:/Apps/a.exe", "A", false, 0}, {Kind::Pinned, binPath, "Bin", false, 1}};
-        std::vector<std::string> recycled;std::string discarded;std::size_t placed=99;
-        DockWindowPorts binPorts;
-        binPorts.place=[&](std::size_t i,std::size_t,std::size_t){placed=i;};
-        binPorts.drop=[](const std::vector<std::string>&,std::size_t){return true;};
-        binPorts.acceptsDrop=[&](const Item& item){return item.path==binPath;};
-        binPorts.dropOnto=[&](const std::vector<std::string>& paths,const Item&){recycled=paths;return true;};
-        binPorts.discard=[&](const Item& item){discarded=item.path;};
-        DockWindow bin(GetModuleHandleW(nullptr), binPorts);
-        Check(bin.Show(binItems, false), "recycle bin dock shows");Pump(600);
-        RECT icon = bin.IconBounds(3);
-        const POINT binCentre{(icon.left + icon.right) / 2, (icon.top + icon.bottom) / 2};
-        Check(bin.DragHover(binCentre) && bin.DragSlot() == DockWindow::None && bin.CollectionTarget() == binPath,
-              "a file over the bin highlights it instead of opening a gap");
-        Check(bin.DropPathsAt({"C:/tmp/x.txt"}, binCentre) && recycled.size() == 1, "files dropped on the bin go to the bin");
-        Pump(400);
-        const RECT a = bin.IconBounds(2);
-        DragBy(bin, 2, binCentre.x - (a.left + a.right) / 2);Pump(400);
-        Check(discarded == "C:/Apps/a.exe" && placed == 99, "a Dock icon dragged onto the bin leaves the Dock");
-        bin.Stop();
-    }
+    SystemItemDrops();
     {   // Dragging an icon up out of the Dock shows 移除 and removes it on release;
         // dragging it back in before release keeps it. Running icons request close.
         const std::vector<Item> outItems{{Kind::Launchpad, {}, "Launchpad", false}, {Kind::Pinned, "C:/Apps/a.exe", "A", false, 0},

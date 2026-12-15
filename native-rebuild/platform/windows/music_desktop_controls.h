@@ -44,7 +44,7 @@ class MusicDesktopControls final {
 public:
     using CommandHandler = std::function<void(const ui::MusicPageCommand&)>;
     using WidgetHandler = std::function<void(WidgetAction, const widget::Preferences&)>;
-    using MaterialHandler = std::function<void(bool frosted, HWND source)>;
+    using MaterialHandler = std::function<void(WidgetAction, HWND source)>;
     using WakeHandler = std::function<void()>;
     static constexpr widget::Limits Limits{320, 152, 320, 152, 720, 720};
 
@@ -64,6 +64,7 @@ public:
     // and they cannot be seeked.
     void SetExternal(bool external);
     bool Configure(const widget::Preferences&);
+    void SetGlassScope(std::uint32_t);
     // Explicit native material choices are intents before local application.
     // Clearing the handler restores standalone/isolated controls behavior.
     void SetMaterialSelectionHandler(MaterialHandler);

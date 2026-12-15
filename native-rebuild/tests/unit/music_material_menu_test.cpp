@@ -12,6 +12,7 @@
 
 namespace {
 using lume::platform::windows::MusicDesktopControls;
+using lume::platform::windows::WidgetAction;
 void Expect(bool value, const char* message) {
     if (!value) { std::cerr << "FAIL: " << message << '\n'; std::exit(1); }
 }
@@ -106,8 +107,8 @@ int main() {
         Expect(!GetPropW(controls.Handle(),lume::window_ids::GlassOwnerProp),
             "native menu fixture does not start a background capture worker");
         std::cout << "real music controls ready" << std::endl;
-        controls.SetMaterialSelectionHandler([&](bool frosted,HWND owner) {
-            ++requests; selected = frosted; source = owner;
+        controls.SetMaterialSelectionHandler([&](WidgetAction material,HWND owner) {
+            ++requests; selected = material == WidgetAction::Frosted; source = owner;
         });
         Choose(controls,false);
         Expect(requests == 1 && !selected && source == controls.Handle() && controls.Bounds().frosted &&

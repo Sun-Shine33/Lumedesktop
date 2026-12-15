@@ -3,6 +3,8 @@
 #include "platform/windows/dynamic_island/player_position.h"
 #include <optional>
 #include <memory>
+#include <cstdint>
+#include <string_view>
 #include <thread>
 
 namespace lume::platform::windows {
@@ -14,9 +16,10 @@ public:
     SystemMediaSession& operator=(const SystemMediaSession&) = delete;
     std::optional<dynamic_island::Media> Snapshot();
     void Control(dynamic_island::Action);
-    // Play or pause explicitly: a toggle read from a status the player has
-    // not updated yet would undo a second quick click.
-    void SetPlaying(bool playing);
+    // Play or pause the exact session and track shown by the caller. The
+    // returned snapshot includes the shared optimistic state immediately.
+    std::optional<dynamic_island::Media> SetPlaying(std::uint64_t session,
+        std::string_view id, bool playing);
 private:
     struct Impl;
     // Shared with the worker so a WinRT call that never returns can be left

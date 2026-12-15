@@ -1,11 +1,29 @@
 #include "core/weather/weather.h"
 #include "core/calendar/calendar_date.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 #include <map>
 namespace lume::weather {
 namespace {
+struct SearchCity {
+    std::uint32_t id;
+    double latitude, longitude;
+    const char* name;
+};
+constexpr SearchCity searchCities[] = {
+#include "core/weather/china_locations.inc"
+};
+static_assert(std::size(searchCities) <= SearchCityCapacity);
+constexpr bool SortedSearchCities() {
+    for (std::size_t index = 1; index < std::size(searchCities); ++index)
+        if (searchCities[index - 1].id >= searchCities[index].id) return false;
+    return true;
+}
+static_assert(SortedSearchCities());
+
 bool Text(std::string_view text, std::size_t max) {
     return !text.empty() && text.size() <= max &&
         std::none_of(text.begin(), text.end(), [](unsigned char c) { return c < 32 || c == 127; });
@@ -42,20 +60,44 @@ bool SourceUrl(const Snapshot& value) {
     });
 }
 }
-const std::array<City, 8>& Cities() {
-    static const std::array<City, 8> cities{{
+const std::array<City, 9>& Cities() {
+    static const std::array<City, 9> cities{{
         {"beijing", u8"北京", 39.9042, 116.4074}, {"shanghai", u8"上海", 31.2304, 121.4737},
         {"guangzhou", u8"广州", 23.1291, 113.2644}, {"shenzhen", u8"深圳", 22.5431, 114.0579},
         {"hangzhou", u8"杭州", 30.2741, 120.1551}, {"chengdu", u8"成都", 30.5728, 104.0668},
-        {"wuhan", u8"武汉", 30.5928, 114.3055}, {"nanjing", u8"南京", 32.0603, 118.7969}
+        {"wuhan", u8"武汉", 30.5928, 114.3055}, {"nanjing", u8"南京", 32.0603, 118.7969},
+        {"zhengzhou", u8"郑州", 34.7599, 113.6459}
     }};
     return cities;
 }
+std::optional<std::size_t> SearchCityIndex(std::string_view id) noexcept {
+    constexpr std::string_view prefix = "geo-";
+    if (id.size() <= prefix.size() || id.size() > prefix.size() + 10 ||
+        id.substr(0, prefix.size()) != prefix) return {};
+    id.remove_prefix(prefix.size());
+    if (id.front() == '0') return {};
+    std::uint32_t number = 0;
+    const auto* end = id.data() + id.size();
+    const auto parsed = std::from_chars(id.data(), end, number);
+    if (parsed.ec != std::errc{} || parsed.ptr != end) return {};
+    const auto* entry = std::lower_bound(std::begin(searchCities), std::end(searchCities), number,
+        [](const SearchCity& city, std::uint32_t expected) { return city.id < expected; });
+    if (entry == std::end(searchCities) || entry->id != number) return {};
+    return static_cast<std::size_t>(entry - std::begin(searchCities));
+}
+std::optional<std::string> SearchCityId(std::size_t index) {
+    if (index >= std::size(searchCities)) return {};
+    return "geo-" + std::to_string(searchCities[index].id);
+}
 bool ValidCity(std::string_view id) {
-    return id == "auto" || std::any_of(Cities().begin(), Cities().end(),
-        [id](const auto& city) { return city.id == id; });
+    return id == "auto" || SearchCityIndex(id).has_value() ||
+        std::any_of(Cities().begin(), Cities().end(), [id](const auto& city) { return city.id == id; });
 }
 std::optional<Location> NamedLocation(std::string_view id) {
+    if (const auto index = SearchCityIndex(id)) {
+        const auto& city = searchCities[*index];
+        return Location{city.latitude, city.longitude, city.name, "Asia/Shanghai"};
+    }
     for (const auto& city : Cities())
         if (city.id == id) return Location{city.latitude, city.longitude, city.name, "Asia/Shanghai"};
     return {};
@@ -117,6 +159,7 @@ std::string ConditionLabel(int code) {
     return found == labels.end() ? u8"未知天气" : found->second;
 }
 bool ValidSnapshot(const Snapshot& value) {
+    if(value.approximateLocation&&value.cityId!="auto")return false;
     const auto clock=[](const std::string& s){return s.empty()||(s.size()==5&&s[2]==':'&&
         s[0]>='0'&&s[0]<='2'&&s[1]>='0'&&s[1]<='9'&&s.substr(0,2)<="23"&&s[3]>='0'&&s[3]<='5'&&s[4]>='0'&&s[4]<='9');};
     if((value.windDirection&&!Number(*value.windDirection,0,360))||

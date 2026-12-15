@@ -12,7 +12,7 @@ function installChoiceFixture({defaults,language}) {
   let pendingNotification=null,pendingSettings=null,notificationRevision=0;
   let preferences=JSON.parse(sessionStorage.getItem('choice-preferences')||'null')||structuredClone(defaults);
   let settings={version:1,type:'app-settings-state',revision:1,
-    language:sessionStorage.getItem('choice-language')||language,balancedMode:true,autostart:false,interfaceScale:75,
+    language:sessionStorage.getItem('choice-language')||language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,interfaceScale:75,
     busy:false,error:'',update:{status:'idle',version:'',progress:0}};
   let island={version:1,type:'dynamicIsland-state',enabled:false,running:false,locked:true,
     expanded:false,focusing:false,finished:false,remaining:0,hideFullscreen:true,topmost:false,

@@ -19,10 +19,11 @@ test('a widget the desktop layer refused reports its own error',()=>{
 });
 test('todayTodo bridge accepts only complete defined commands and states',()=>{
   const sent=[];const bridge=createBridge({postMessage:v=>sent.push(v)});
-  const commands=[['enabled',true],['enabled',false],['material','solid'],['material','liquid-glass'],['material','frosted-glass'],['reset']];
+  const commands=[['enabled',true],['enabled',false],['material','solid'],['material','liquid-glass'],['material','frosted-glass'],
+    ['material','acrylic'],['instance',1],['instance',32],['reset']];
   for(const c of commands)assert.equal(bridge.send('todayTodo',...c),true);
   assert.deepEqual(sent,commands.map(c=>['v1','todayTodo',...c].join('|')));
-  for(const c of [['enabled',1],['enabled','true'],['reset',true],['material','glass'],['reset\0']])
+  for(const c of [['enabled',1],['enabled','true'],['reset',true],['material','glass'],['instance',33],['reset\0']])
     assert.equal(bridge.send('todayTodo',...c),false);
   assert.equal(validHostMessage(message()),true);
   assert.equal(validHostMessage({version:1,type:'navigate',page:'todayTodo'}),true);
@@ -31,6 +32,8 @@ test('todayTodo bridge accepts only complete defined commands and states',()=>{
     assert.equal(validHostMessage(message(fields)),false,JSON.stringify(fields));
   assert.equal(validHostMessage(message({result:'applied',saved:true,loadStatus:'loaded'})),true);
   assert.equal(validHostMessage(message({material:'solid'})),true);
+  assert.equal(validHostMessage(message({material:'acrylic',instance:32,instances:32})),true);
+  assert.equal(validHostMessage(message({material:'acrylic',instance:2,instances:1})),false);
   assert.equal(validHostMessage(message({result:'applied',saved:true,error:'save'})),false);
 });
 test('asynchronous material snapshots cannot complete a pending todayTodo save',()=>{
@@ -61,6 +64,7 @@ test('待办清单设置保留材质和错误恢复，主开关仅在卡片显�
   assert.match(card({id:'todayTodo',title:'待办清单'},state,true),/aria-checked="true"[^>]*data-action="todayTodo-toggle"/);
   assert.match(html,/data-select-value="liquid-glass"/);
   assert.match(html,/data-select-value="frosted-glass"/);
+  assert.match(html,/data-select-value="acrylic"/);
   assert.match(html,/data-action="todayTodo-reset"/);
   assert.doesNotMatch(html,/未接入/);
   state=reduce(state,{type:'request',scope:'todayTodo'});

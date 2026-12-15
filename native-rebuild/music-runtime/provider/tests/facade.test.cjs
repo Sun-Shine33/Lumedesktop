@@ -21,6 +21,29 @@ test('home uses Folia recommendations while explore retains its own feed', async
     assert.equal(explore.recommendations[0].id,'qq:explore');
 });
 
+test('a warmed account returns large home pages that fit the public music contract', async () => {
+    const { validMusicOnlineMessage } = await import('../../../ui/music-online.js');
+    const { provider, state, song, collection } = fixture('netease');
+    state.user = { id: 'fixture' };
+    const description = '中文说明🎵\n'.repeat(400);
+    provider.library.getUserPlaylists = async () => ({ items: Array.from({ length: 68 }, (_, index) => ({
+        ...collection, id: `playlist-${index}`, description, trackCount: 879,
+    })) });
+    provider.recommendations = { getDailySongs: async () => [{ ...song, artists: [{ name: '乐'.repeat(480) }] }] };
+    const facade = createFacade({ providers: { netease: provider } });
+    await facade.online('netease', { action: 'likes' });
+    const data = await facade.online('netease', { action: 'home' });
+    assert.ok(Buffer.byteLength(JSON.stringify(data)) > 51_795);
+    assert.equal(data.playlists.length, 68);
+    assert.equal(data.playlists[0].description, '中文说明🎵 '.repeat(117) + '中文说');
+    assert.equal(Buffer.byteLength(data.playlists[0].description), 1998);
+    assert.ok(Buffer.byteLength(data.tracks[0].artist) <= 1024);
+    assert.ok(!data.playlists[0].description.includes('\ufffd'));
+    assert.deepEqual(data.likedIds, ['netease:123']);
+    assert.equal(validMusicOnlineMessage({ version: 1, type: 'music-online-state', request: 1,
+        provider: 'netease', action: 'home', status: 'ready', error: '', data }), true);
+});
+
 test('account badges distinguish QQ green and super membership', async () => {
     const qq=fixture('qq'), facade=createFacade({providers:{qq:qq.provider}});
     for (const [tier,kind,file] of [[1,'qq-green-vip','vip5'],[2,'qq-super-vip','svip5']]) {

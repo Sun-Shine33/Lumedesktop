@@ -14,6 +14,7 @@ struct OrganizerDropFeedback {
     POINT point;
     std::size_t count;
     bool supported;
+    bool hasShellLocations = false;
 };
 
 // Attach、Detach 和析构必须在 HWND 所属线程执行；回调也在此线程执行。
@@ -30,6 +31,10 @@ public:
     // are accepted as shortcuts from ShellLocationShortcut; otherwise skipped.
     bool Attach(HWND, Feedback, Drop, bool shellLocations = false);
     void Detach();
+    // Connect a captured drag from another Lume component to the same import
+    // callback used by OLE. Only Organizer targets on this thread qualify.
+    static HWND ShelfAt(POINT screen);
+    static bool DropOnShelf(HWND shelf, POINT screen, const std::vector<std::string>& paths);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
@@ -39,4 +44,7 @@ private:
 // Recycle Bin). The shortcut opens and draws like the location itself, so it
 // can be pinned like any file. Returns its normalized UTF-8 path. Needs COM.
 std::optional<std::string> ShellLocationShortcut(const std::wstring& parsingName);
+// These app-owned links represent system locations; never offer file actions
+// that would move, recycle, or reveal the shared backing link.
+bool IsManagedShellLocationShortcut(const std::string& path);
 }

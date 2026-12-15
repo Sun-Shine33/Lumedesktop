@@ -15,6 +15,7 @@ using DeviceLocation = std::function<std::optional<DeviceFix>(Millis,const Cance
 struct LocationResult {
     std::optional<Location> location;
     ProviderError error = ProviderError::Unavailable;
+    bool approximate = false;
 };
 // What the computer itself says about where it is, used to recognise an IP
 // result that is really a VPN or proxy exit: Windows region and locale

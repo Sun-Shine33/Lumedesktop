@@ -6,10 +6,10 @@ const icon = (path) =>
   `<svg class="svg-inline--fa" viewBox="0 0 512 512" aria-hidden="true"><path fill="currentColor" d="${path}"/></svg>`;
 const labels={
   'zh-CN':{login:'登录',loginTitle:'登录 Lume',menu:'打开账户菜单',account:'Lume 账户菜单',user:'用户设置',logout:'退出登录',
-    restoring:'正在恢复...',authorizing:'登录中...',cancel:'取消登录',working:'正在处理...',fallback:'Lume 用户',
+    restoring:'正在恢复...',reconnecting:'等待重新连接',authorizing:'登录中...',cancel:'取消登录',working:'正在处理...',fallback:'Lume 用户',
     settings:'设置',music:'音乐',wallpaper:'壁纸',minimize:'最小化',maximize:'全屏',restore:'还原',close:'关闭',vip:'VIP 会员'},
   en:{login:'Sign in',loginTitle:'Sign in to Lume',menu:'Open account menu',account:'Lume account menu',user:'User settings',logout:'Sign out',
-    restoring:'Restoring...',authorizing:'Signing in...',cancel:'Cancel sign-in',working:'Working...',fallback:'Lume user',
+    restoring:'Restoring...',reconnecting:'Waiting to reconnect',authorizing:'Signing in...',cancel:'Cancel sign-in',working:'Working...',fallback:'Lume user',
     settings:'Settings',music:'Music',wallpaper:'Wallpaper',minimize:'Minimize',maximize:'Fullscreen',restore:'Restore',close:'Close',vip:'VIP member'},
 };
 labels['zh-TW']=Object.fromEntries(Object.entries(labels['zh-CN']).map(([key,value])=>[
@@ -19,7 +19,7 @@ labels['zh-TW']=Object.fromEntries(Object.entries(labels['zh-CN']).map(([key,val
 /**
  * update(fullscreen) 保持旧接口；setSurface('music'|'panel') 更新共享入口。
  * updateAccount(snapshot) 只接受公开确认快照；setLanguage('zh-CN'|'en')。
- * onSettings(section) 负责主页面导航；onMusic() 负责打开音乐页；onLogin/onLogout 若提供则替代默认 bridge.account 调用，
+ * onSettings(section) 负责主页面导航；onMusic() 仅在提供时加入音乐入口；onLogin/onLogout 若提供则替代默认 bridge.account 调用，
  * 应同步返回 true/false（可直接传账号控制器 login/logout），不得重复发送。取消始终经 bridge。
  * setAccountBusy(boolean) 接收组合层传入的账号忙碌状态，不读取其他组件的 DOM。
  * 不主动订阅快照；dispose() 幂等释放文档/窗口事件及 DOM。
@@ -34,8 +34,7 @@ export function mountTitlebar(host, bridge, unavailable=()=>{}, callbacks={}) {
     <div class="lume-titlebar__account-menu" data-lume-account-menu role="menu" hidden><div class="lume-titlebar__account-name" data-lume-account-name></div>
     <button type="button" class="lume-titlebar__account-command" role="menuitem" data-account-menu-action="settings" tabindex="-1"></button>
     <button type="button" class="lume-titlebar__account-command" role="menuitem" data-account-menu-action="logout" tabindex="-1"></button></div></div>
-    <button type="button" class="lume-titlebar__button lume-titlebar__launcher" data-titlebar-settings>${icon(GEAR_ICON_PATH)}</button>
-    <button type="button" class="lume-titlebar__button lume-titlebar__launcher" data-titlebar-music>${icon(MUSIC_ICON_PATH)}</button>${[
+    <button type="button" class="lume-titlebar__button lume-titlebar__launcher" data-titlebar-settings>${icon(GEAR_ICON_PATH)}</button>${callbacks.onMusic?`<button type="button" class="lume-titlebar__button lume-titlebar__launcher" data-titlebar-music>${icon(MUSIC_ICON_PATH)}</button>`:''}${[
     ["minimize", "最小化", "\uE921"],
     ["maximize", "全屏", "\uE922"],
     ["close", "关闭", "\uE8BB"],
@@ -78,12 +77,14 @@ export function mountTitlebar(host, bridge, unavailable=()=>{}, callbacks={}) {
     if(disposed)return;
     const t=labels[language],p=state.status==='signed-in'?state.profile:null;
     const authorizing=state.status==='authorizing' || pending==='login' || pending==='cancelLogin';
-    const label=p?(p.displayName || t.fallback):authorizing?t.authorizing:state.status==='restoring'?t.restoring:t.login;
+    const restoring=state.status==='restoring';
+    const label=p?(p.displayName || t.fallback):authorizing?t.authorizing:
+      restoring?(!state.busy && state.error?t.reconnecting:t.restoring):t.login;
     const error=accountErrorMessage(localError || state.error,language);
     root.lang=language;
     $('[data-lume-account-label]').textContent=label;
     $('[data-lume-account-name]').textContent=p?.displayName || '';
-    login.setAttribute('aria-label',authorizing?t.cancel:p?t.menu:t.loginTitle);
+    login.setAttribute('aria-label',authorizing?t.cancel:p?t.menu:restoring?label:t.loginTitle);
     login.title=error || (authorizing?t.cancel:label);
     if(p)login.setAttribute('aria-haspopup','menu');else login.removeAttribute('aria-haspopup');
     syncSettingsControlBusy(login,pending==='cancelLogin' || (!!pending && pending!=='login') ||
@@ -104,9 +105,12 @@ export function mountTitlebar(host, bridge, unavailable=()=>{}, callbacks={}) {
       ['[data-window="minimize"]','minimize'],['[data-window="maximize"]',fullscreen?'restore':'maximize'],['[data-window="close"]','close']]) {
       $(selector).title=t[key];$(selector).setAttribute('aria-label',t[key]);
     }
-    const launcher=$('[data-titlebar-music]'),launcherLabel=surface==='music'?t.wallpaper:t.music;
-    launcher.innerHTML=icon(surface==='music'?WALLPAPER_ICON_PATH:MUSIC_ICON_PATH);
-    launcher.title=launcherLabel;launcher.setAttribute('aria-label',launcherLabel);
+    const launcher=$('[data-titlebar-music]');
+    if(launcher) {
+      const launcherLabel=surface==='music'?t.wallpaper:t.music;
+      launcher.innerHTML=icon(surface==='music'?WALLPAPER_ICON_PATH:MUSIC_ICON_PATH);
+      launcher.title=launcherLabel;launcher.setAttribute('aria-label',launcherLabel);
+    }
     $('[data-window="maximize"] span').textContent=fullscreen?'\uE923':'\uE922';
     if(!p)closeMenu(menu.contains(doc.activeElement));
     visible();

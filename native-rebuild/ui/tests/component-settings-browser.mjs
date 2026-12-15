@@ -66,7 +66,7 @@ function nativePayload() {
     ]),
   )]));
   const initial=[
-    {version:1,type:'app-settings-state',revision:1,language:'zh-CN',balancedMode:true,autostart:false,
+    {version:1,type:'app-settings-state',revision:1,language:'zh-CN',performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,
       busy:false,error:'',update:{status:'idle',version:'',progress:0}},
     {version:1,type:'account-state',revision:1,status:'signed-out',busy:false,error:'',profile:null},
     {version:1,type:'wallpaper-state',revision:1,status:'idle',error:'',loadStatus:'fresh',

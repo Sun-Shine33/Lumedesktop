@@ -15,6 +15,12 @@ const ARGUMENTS = {
 const fail = code => { const error = new Error(code); error.code = code; throw error; };
 const bounded = (value, fallback, maximum) => Number.isSafeInteger(value) && value >= 0 ? Math.min(value, maximum) : fallback;
 const text = (value, maximum = 1024) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, maximum) : '';
+const pageText = (value, maximum = 1024) => {
+    const bytes = Buffer.from(text(value, maximum));
+    let end = Math.min(bytes.length, maximum);
+    while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) --end;
+    return bytes.toString('utf8', 0, end);
+};
 const QQ_IMAGE_HOSTS = new Set(['y.qq.com', 'y.gtimg.cn', 'q1.qlogo.cn', 'q2.qlogo.cn', 'thirdqq.qlogo.cn', 'qpic.y.qq.com', 'music-file.y.qq.com']);
 const image = value => {
     if (typeof value !== 'string' || value.length > 2048) return '';
@@ -26,7 +32,7 @@ const image = value => {
             if (!QQ_IMAGE_HOSTS.has(url.hostname)) return '';
             url.protocol = 'https:';
         }
-        return url.protocol === 'https:' ? url.href : '';
+        return url.protocol === 'https:' && url.href.length <= 2048 ? url.href : '';
     }
     catch { return ''; }
 };
@@ -65,12 +71,12 @@ function createFacade({ providers, mediaUrl, store }) {
         if (song.sourceRef?.kind !== 'online' || song.sourceRef.providerId !== id) fail('invalid-response');
         const key = stableId(id, song.id);
         remember(stateOf(id).songs, key, song, 4096);
-        return { id: key, title: text(song.name), artist: list(song.artists).map(artist => text(artist.name)).filter(Boolean).join(', '),
-            album: text(song.album?.name), artwork: image(song.album?.coverUrl),
+        const artists = list(song.artists).map(artist => text(artist.name)).filter(Boolean).join(', ');
+        return { id: key, title: pageText(song.name), artist: pageText(artists),
+            album: pageText(song.album?.name), artwork: image(song.album?.coverUrl),
             duration: Math.max(0, Math.min(604800, Number(song.durationMs) / 1000 || 0)), source: `online:${key}`,
             vipRequired: song.sourceRef.providerData?.lumeVipRequired === true || Number(song.fee) === 1 || Number(song.fee) === 4,
-            ...(song.sourceRef.providerData?.lumeMembershipBadge ? { membershipBadge: song.sourceRef.providerData.lumeMembershipBadge } : {}),
-            ...(stateOf(id).liked ? { liked: stateOf(id).liked.has(String(provider.library?.getSongLikeId?.(song) ?? song.id)) } : {}) };
+            ...(song.sourceRef.providerData?.lumeMembershipBadge ? { membershipBadge: song.sourceRef.providerData.lumeMembershipBadge } : {}) };
     };
     const keepCollection = (id, raw) => {
         if (requestCancelled()) fail('cancelled');
@@ -83,10 +89,10 @@ function createFacade({ providers, mediaUrl, store }) {
         // Public recommendations must not overwrite private routing of a list the account owns.
         remember(map, key, existing?.isOwned && !collection.isOwned ? existing : collection, 1024);
         stateOf(id).collectionsDirty = true;
-        return { id: key, providerId: id, type: text(collection.type, 32) || 'playlist', title: text(collection.name),
-            artwork: image(collection.coverUrl), owned: collection.isOwned === true, description: text(collection.description || collection.creator?.nickname, 2000),
-            ...(id === 'qq' && collection.isOwned === true && collection.isLiked ? { isLiked: true } : {}),
-            ...(Number.isFinite(collection.trackCount) ? { trackCount: Math.max(0, collection.trackCount) } : {}) };
+        return { id: key, providerId: id, type: collection.type === 'album' ? 'album' : 'playlist', title: pageText(collection.name),
+            artwork: image(collection.coverUrl), owned: collection.isOwned === true,
+            description: pageText(collection.description || collection.creator?.nickname, 2000),
+            ...(id === 'qq' && collection.isOwned === true && collection.isLiked ? { isLiked: true } : {}) };
     };
     const saveCollections = id => {
         const state = stateOf(id);

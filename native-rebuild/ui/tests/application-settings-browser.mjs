@@ -17,7 +17,7 @@ fs.mkdirSync(output,{recursive:true});
 function installNativeFixture(initialSettings={}) {
   const listeners=new Set(),commands=[];
   const settingsOverrides=initialSettings;
-  let settings={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:'dark-violet',balancedMode:true,autostart:false,
+  let settings={version:1,type:'app-settings-state',revision:1,language:'zh-CN',uiTheme:'dark-violet',performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,
     busy:false,error:'',update:{status:'idle',version:'',progress:0},...settingsOverrides};
   let account={version:1,type:'account-state',revision:1,status:'signed-in',busy:false,error:'',
     profile:{id:'test-user',displayName:'测试用户',avatarUrl:'',vip:true,vipExpiresAt:'2030-01-01T00:00:00Z'}};
@@ -125,7 +125,9 @@ try {
     assert.equal(await updateReminders.isChecked(),false,'采用宿主确认的关闭状态');
     await page.evaluate(()=>harness.settingsSnapshot({gamePrograms:['C:/Games/Example.exe']}));
     assert.equal(await page.locator('[data-game-settings]').count(),0);
-    assert.equal(await page.locator('[data-setting="balancedMode"]').isVisible(),true);
+    await page.locator('[data-settings-section="performance"]').click();
+    assert.equal(await page.locator('[data-performance-setting="fullscreenBehavior"]').isVisible(),true);
+    await page.locator('[data-settings-section="general"]').click();
     await page.evaluate(()=>harness.settingsSnapshot({gamePrograms:[]}));
     for(const section of ['general','user',...(DIAGNOSTICS_ENABLED?['diagnostics']:[]),'support','about']) {
       await page.locator(`button[data-settings-section="${section}"]`).click();
@@ -308,14 +310,15 @@ try {
   assert.deepEqual(remoteRequests,[],'UI 不得直接访问 HTTP 账号服务');
   const restored=await browser.newPage({viewport:{width:960,height:540}});
   restored.on('pageerror',e=>errors.push(e.message));
-  await restored.addInitScript(installNativeFixture,{language:'en',balancedMode:false,error:'balanced-runtime'});
+  await restored.addInitScript(installNativeFixture,{language:'en',performanceSettings:{fullscreenBehavior:'ignore',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},error:'performance-runtime'});
   await restored.goto(`http://127.0.0.1:${server.address().port}/`);
   await restored.waitForFunction(()=>document.documentElement.lang==='en');
   assert.equal(await restored.locator('[data-view="home"]').textContent(),'Home');
   await restored.locator('[data-titlebar-settings]').click();
   assert.equal(await restored.locator('[data-settings-heading]').textContent(),'General');
-  assert.equal(await restored.locator('[data-setting="balancedMode"]').isChecked(),false);
-  assert.match(await restored.locator('[data-settings-message]').textContent(),/wallpaper.*policy/i);
+  await restored.locator('[data-settings-section="performance"]').click();
+  assert.equal(await restored.locator('[data-performance-setting="fullscreenBehavior"]').inputValue(),'ignore');
+  assert.match(await restored.locator('[data-settings-message]').textContent(),/performance settings/i);
   await restored.screenshot({path:path.join(output,'960-en-restored-error.png')});
   await restored.close();
   const fixedTheme=await browser.newPage({viewport:{width:1280,height:720},reducedMotion:'reduce',colorScheme:'light'});
@@ -340,8 +343,9 @@ try {
   assert.equal(await fixedTheme.locator('[data-settings-heading]').textContent(),'通用');
   assert.equal(await fixedTheme.locator('[data-settings-text="language"]').textContent(),'語言');
   assert.equal(await fixedTheme.locator('[data-setting="uiTheme"], [data-settings-text="uiTheme"]').count(),0);
-  await fixedTheme.evaluate(()=>harness.settingsSnapshot({uiTheme:'light-blue',balancedMode:false}));
-  assert.equal(await fixedTheme.locator('[data-setting="balancedMode"]').isChecked(),false);
+  await fixedTheme.evaluate(()=>harness.settingsSnapshot({uiTheme:'light-blue',performanceSettings:{fullscreenBehavior:'ignore',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'}}));
+  await fixedTheme.locator('[data-settings-section="performance"]').click();
+  assert.equal(await fixedTheme.locator('[data-performance-setting="fullscreenBehavior"]').inputValue(),'ignore');
   assert.deepEqual(await fixedTheme.evaluate(()=>({
     theme:document.documentElement.dataset.uiTheme,
     scheme:getComputedStyle(document.documentElement).colorScheme,

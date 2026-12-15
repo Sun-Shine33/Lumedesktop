@@ -105,10 +105,43 @@ int main() {
            runtime.appearance.material == kMaterialNone, "switching back restores the bare clock");
     Expect(controller.Handle({ActionType::Material,kMaterialFrosted}) && runtime.appearance.material == kMaterialFrosted &&
            persisted.clock.profiles[Index(Style::AnalogClassic)].material == kMaterialFrosted, "card material is saved");
+    Expect(controller.Handle({ActionType::Scale,100}) &&
+           controller.Handle({ActionType::Bounds,-175,210,300,185}) &&
+           persisted.clock.Active().x == -175 && persisted.clock.Active().y == 210 &&
+           runtime.appearance.width == 300 && runtime.appearance.height == 185 &&
+           runtime.appearance.material == kMaterialFrosted,
+           "resize from the left or top commits position and both dimensions in one transaction");
+    Expect(controller.Handle({ActionType::Scale,200}) && runtime.appearance.width == 600 && runtime.appearance.height == 370,
+           "overall size scales the manually resized card proportionately");
+    Expect(controller.Handle({ActionType::Scale,300}) && runtime.appearance.scale == 240 &&
+           runtime.appearance.width == 720 && runtime.appearance.height == 444 &&
+           controller.Handle({ActionType::Scale,200}) && runtime.appearance.width == 600 && runtime.appearance.height == 370,
+           "overall size remains reversible when a rectangular card reaches the maximum width");
+    failSave = true;
+    Expect(!controller.Handle({ActionType::Bounds,10,20,111,222}) &&
+           runtime.appearance.x == -175 && runtime.appearance.y == 210 &&
+           runtime.appearance.width == 600 && persisted.clock.Active().height == 370,
+           "a failed bounds save restores the position and both extents");
+    failSave = false;
+    Expect(!controller.Handle({ActionType::Bounds,10,20,kCardMinExtent-1,120}) &&
+           !controller.Handle({ActionType::Bounds,10,20,120,kCardMaxExtent+1}) &&
+           controller.Handle({ActionType::Lock,1}) && !controller.Handle({ActionType::Bounds,10,20,100,100}),
+           "out-of-range and locked resize requests do not update the card");
+    Expect(controller.Handle({ActionType::SelectStyle,static_cast<int>(Style::CityCard)}) &&
+           runtime.appearance.width == 0 &&
+           controller.Handle({ActionType::SelectStyle,static_cast<int>(Style::AnalogClassic)}) &&
+           runtime.appearance.width == 600 && runtime.appearance.height == 370,
+           "each card remembers its own dimensions after switching styles");
+    Expect(controller.Handle({ActionType::Reset}) && runtime.appearance.width == 0 &&
+           runtime.appearance.height == 0 && CardWidth(runtime.appearance) == 190 && CardHeight(runtime.appearance) == 190,
+           "reset restores the selected card's default square");
+    Expect(controller.Handle({ActionType::Position,420,260}), "set current position after card-resize checks");
     Expect(controller.Handle({ActionType::SelectStyle,0}) && runtime.appearance.material == kMaterialLiquid,
            "text styles default to liquid glass too");
+    Expect(!controller.Handle({ActionType::Bounds,10,20,400,190}), "strip styles use their existing sizing model");
     Expect(controller.Handle({ActionType::Material,kMaterialLiquid}) && runtime.appearance.material == kMaterialLiquid &&
-           !controller.Handle({ActionType::Material,3}) && controller.Handle({ActionType::Material,kMaterialNone}) &&
+           controller.Handle({ActionType::Material,kMaterialAcrylic}) && runtime.appearance.material == kMaterialAcrylic &&
+           !controller.Handle({ActionType::Material,kMaterialAcrylic+1}) && controller.Handle({ActionType::Material,kMaterialNone}) &&
            runtime.appearance.material == kMaterialNone, "text styles take every material and reject unknown ones");
     Expect(controller.Handle({ActionType::SelectStyle,1}), "reset from a nondefault style");
     const auto customized = controller.Snapshot();

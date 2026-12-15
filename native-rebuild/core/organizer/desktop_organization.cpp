@@ -17,11 +17,15 @@ State DesktopDefaults(){
     desktop.bounds=Bounds{0,0,260,680};
     Collection files;files.id=FilesId;files.title=u8"文件";files.desktopRole=DesktopRole::Files;
     files.parent=DefaultCollectionId;state.collections.push_back(std::move(files));
+    Collection fresh;fresh.id=NewEntriesDefaultCollectionId;fresh.title=NewEntriesTitle;
+    fresh.parent=DefaultCollectionId;state.collections.push_back(std::move(fresh));
+    state.newEntries.collection=NewEntriesDefaultCollectionId;
+    state.newEntries.defaultTabsMerged=true;
     SyncGroups(state);
     return state;
 }
 bool EnsureDesktopCollections(State& state){
-    bool changed=false;
+    bool changed=false,desktopRolesChanged=false;
     for(const auto role:{DesktopRole::Applications,DesktopRole::Files}){
         if(Role(state,role))continue;
         if(role==DesktopRole::Applications?state.applicationsRetired:state.filesRetired)continue;
@@ -39,9 +43,9 @@ bool EnsureDesktopCollections(State& state){
         }
         found->desktopRole=role;
         if(role==DesktopRole::Applications&&found->title==u8"桌面收纳")found->title=title;
-        changed=true;
+        changed=true;desktopRolesChanged=true;
     }
-    if(changed){
+    if(desktopRolesChanged){
         const auto* desktop=Role(state,DesktopRole::Applications);const auto* files=Role(state,DesktopRole::Files);
         if(desktop&&files){
             const std::string desktopId=desktop->id,filesId=files->id;
@@ -49,8 +53,76 @@ bool EnsureDesktopCollections(State& state){
             if(desktopHost&&filesHost&&desktopHost!=filesHost){
                 const std::string hostId=desktopHost->id;
                 MergeGroup(state,filesHost->id,hostId);ActivateTab(state,hostId,desktopId);
+                changed=true;
             }
         }
+    }
+    auto& fresh=state.newEntries;
+    if(fresh.collection.empty()){
+        auto* inbox=Find(state,NewEntriesDefaultCollectionId);
+        if(!inbox&&state.collections.size()<MaxCollections){
+            Collection collection;collection.id=NewEntriesDefaultCollectionId;collection.title=NewEntriesTitle;
+            if(const auto* desktop=Role(state,DesktopRole::Applications))
+                if(const auto* host=Host(state,desktop->id))collection.parent=host->id;
+            state.collections.push_back(std::move(collection));
+            inbox=&state.collections.back();SyncGroups(state);changed=true;
+        }
+        if(inbox){fresh.collection=inbox->id;changed=true;}
+    }
+    if(!fresh.replacementCollection&&fresh.collection!=NewEntriesDefaultCollectionId&&
+        !Find(state,fresh.collection)&&!Find(state,NewEntriesDefaultCollectionId)&&state.collections.size()<MaxCollections){
+        Collection collection;collection.id=NewEntriesDefaultCollectionId;collection.title=NewEntriesTitle;
+        if(const auto* desktop=Role(state,DesktopRole::Applications))
+            if(const auto* host=Host(state,desktop->id))collection.parent=host->id;
+        state.collections.push_back(std::move(collection));
+        fresh.collection=NewEntriesDefaultCollectionId;SyncGroups(state);changed=true;
+    }
+    if(!fresh.defaultTabsMerged){
+        const auto* desktop=Role(state,DesktopRole::Applications);
+        const auto* files=Role(state,DesktopRole::Files);
+        const auto* desktopHost=desktop?Host(state,desktop->id):nullptr;
+        const auto* filesHost=files?Host(state,files->id):nullptr;
+        if(desktopHost&&filesHost&&desktopHost->id!=filesHost->id){
+            const auto targetId=desktopHost->id,sourceId=filesHost->id;
+            const auto* active=ActiveTab(state,targetId);
+            const std::string activeId=active?active->id:targetId;
+            if(files->parent==sourceId||std::any_of(state.collections.begin(),state.collections.end(),[&](const auto& value){
+                return value.parent==sourceId;
+            })){
+                const auto bounds=filesHost->bounds.value_or(Bounds{0,0,420,392});
+                DetachTab(state,files->id,bounds);
+            }
+            const auto* isolatedHost=Host(state,files->id);
+            if(isolatedHost&&isolatedHost->id!=targetId){
+                MergeGroup(state,isolatedHost->id,targetId);
+                ActivateTab(state,targetId,activeId);
+            }
+            changed=true;
+        }
+        if(!fresh.collection.empty()){
+            const auto* inbox=Find(state,fresh.collection);
+            desktop=Role(state,DesktopRole::Applications);
+            const auto* inboxHost=inbox?Host(state,inbox->id):nullptr;
+            desktopHost=desktop?Host(state,desktop->id):nullptr;
+            if(inboxHost&&desktopHost&&inboxHost->id!=desktopHost->id){
+                const auto sourceId=inboxHost->id,targetId=desktopHost->id;
+                const auto* active=ActiveTab(state,targetId);
+                const std::string activeId=active?active->id:targetId;
+                if(inbox->parent==sourceId||std::any_of(state.collections.begin(),state.collections.end(),[&](const auto& value){
+                    return value.parent==sourceId;
+                })){
+                    const auto bounds=inboxHost->bounds.value_or(Bounds{0,0,420,392});
+                    DetachTab(state,inbox->id,bounds);
+                }
+                const auto* isolatedHost=Host(state,inbox->id);
+                if(!isolatedHost||isolatedHost->id!=targetId){
+                    MergeGroup(state,isolatedHost?isolatedHost->id:sourceId,targetId);
+                    ActivateTab(state,targetId,activeId);
+                }
+                changed=true;
+            }
+        }
+        fresh.defaultTabsMerged=true;changed=true;
     }
     return changed;
 }
@@ -115,6 +187,7 @@ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey
     if(fresh.enabled&&!fresh.collection.empty()){
         inbox=Find(next,fresh.collection);
         if(inbox&&inbox->desktopRole!=DesktopRole::None)inbox=nullptr;
+        if(inbox&&!fresh.replacementCollection&&inbox->title!=NewEntriesTitle)inbox=nullptr;
         if(inbox){
             // An automatic reference whose desktop entry is gone goes with it.
             const auto before=inbox->items.size();
@@ -165,12 +238,15 @@ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey
         if(!inbox){
             if(next.collections.size()>=MaxCollections||!ValidId(newCollectionId)||Find(next,newCollectionId))result.limited=true;
             else{
-                Collection collection;collection.id=newCollectionId;collection.title=NewEntriesTitle;
+                Collection collection;collection.id=newCollectionId;collection.title=NewEntriesFallbackTitle;
                 collection.bounds=Bounds{0,0,NewCollectionDefaultWidth,NewCollectionDefaultHeight};
+                if(const auto* desktop=Role(next,DesktopRole::Applications))
+                    if(const auto* host=Host(next,desktop->id))collection.parent=host->id;
                 next.collections.push_back(std::move(collection));
                 // The vector may have moved.
                 applications=Role(next,DesktopRole::Applications);files=Role(next,DesktopRole::Files);
-                inbox=&next.collections.back();next.newEntries.collection=newCollectionId;
+                inbox=&next.collections.back();next.newEntries.collection=newCollectionId;next.newEntries.replacementCollection=true;
+                SyncGroups(next);
             }
         }
         if(inbox){

@@ -1,5 +1,6 @@
 // Regress the user-visible running Dock path, on a private desktop by default.
 #include "platform/windows/dock/dock_window.h"
+#include "platform/windows/dock/dock_slots.h"
 #include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include <windowsx.h>
 #include <objbase.h>
@@ -77,16 +78,96 @@ void CALLBACK ChooseFirst(HWND, UINT, UINT_PTR timer, DWORD) {
     PostMessageW(menu, WM_KEYDOWN, VK_HOME, 0);
     PostMessageW(menu, WM_KEYDOWN, VK_RETURN, 0);
 }
+constexpr COLORREF FirstFixtureColor = RGB(223, 238, 250);
+constexpr COLORREF SecondFixtureColor = RGB(235, 226, 248);
+void PaintFixture(HWND hwnd, HDC dc, RECT rect, COLORREF color) {
+    const auto brush = CreateSolidBrush(color);
+    FillRect(dc, &rect, brush);
+    DeleteObject(brush);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(30, 70, 120));
+    const auto title = Title(hwnd);
+    DrawTextW(dc, title.c_str(), -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
 LRESULT CALLBACK FixtureProcedure(HWND hwnd, UINT message, WPARAM w, LPARAM l) {
     if (message == WM_PAINT) {
         PAINTSTRUCT paint{}; const auto dc = BeginPaint(hwnd, &paint);
         RECT rect{}; GetClientRect(hwnd, &rect);
-        const auto brush = CreateSolidBrush(RGB(223, 238, 250)); FillRect(dc, &rect, brush); DeleteObject(brush);
-        SetBkMode(dc, TRANSPARENT); SetTextColor(dc, RGB(30, 70, 120));
-        const auto text = Title(hwnd); DrawTextW(dc, text.c_str(), -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        PaintFixture(hwnd, dc, rect, FirstFixtureColor);
         EndPaint(hwnd, &paint); return 0;
     }
     return DefWindowProcW(hwnd, message, w, l);
+}
+// Publish the content of an owned test window through the normal Dock snapshot
+// path so the pixel comparison also runs without a visible DWM desktop.
+HANDLE FixtureSnapshot(HWND hwnd, COLORREF color) {
+    const auto name = dock_slots::SnapshotName(reinterpret_cast<std::uint64_t>(hwnd));
+    const auto mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+        0, dock_slots::SnapshotBytes, name.c_str());
+    Check(mapping && GetLastError() != ERROR_ALREADY_EXISTS, "own fixture snapshot mapping");
+    auto* bytes = static_cast<unsigned char*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, dock_slots::SnapshotBytes));
+    Check(bytes != nullptr, "map fixture snapshot pixels");
+    auto& header = *reinterpret_cast<dock_slots::SnapshotHeader*>(bytes);
+    header.serial = 1;
+    header.width = dock_slots::SnapshotSide;
+    header.height = header.width * 9 / 16;
+    BITMAPINFO info{};
+    auto& dib = info.bmiHeader;
+    dib.biSize = sizeof(dib);
+    dib.biWidth = header.width;
+    dib.biHeight = -header.height;
+    dib.biPlanes = 1;
+    dib.biBitCount = 32;
+    dib.biCompression = BI_RGB;
+    void* nativePixels = nullptr;
+    const auto bitmap = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &nativePixels, nullptr, 0);
+    const auto dc = CreateCompatibleDC(nullptr);
+    Check(bitmap && nativePixels && dc, "create fixture snapshot surface");
+    const auto previous = SelectObject(dc, bitmap);
+    PaintFixture(hwnd, dc, {0, 0, header.width, header.height}, color);
+    GdiFlush();
+    const auto* source = static_cast<const std::uint32_t*>(nativePixels);
+    auto* destination = reinterpret_cast<std::uint32_t*>(bytes + sizeof(header));
+    for (LONG i = 0; i < header.width * header.height; ++i) destination[i] = source[i] | 0xff000000U;
+    SelectObject(dc, previous);
+    DeleteDC(dc);
+    DeleteObject(bitmap);
+    InterlockedExchange(&header.serial, 2);
+    UnmapViewOfFile(bytes);
+    return mapping;
+}
+void ExportPreview(const WidgetBitmap& bitmap) {
+    const DWORD size = GetEnvironmentVariableW(L"LUME_DOCK_PREVIEW_BMP", nullptr, 0);
+    if (!size) return;
+    std::wstring path(size, L'\0');
+    const DWORD written = GetEnvironmentVariableW(L"LUME_DOCK_PREVIEW_BMP", path.data(), size);
+    Check(written && written < size, "read Dock preview export path");
+
+    // Flatten the premultiplied preview over a fixed neutral backdrop.
+    auto pixels = bitmap.pixels;
+    for (auto& pixel : pixels) {
+        const unsigned remaining = 255 - (pixel >> 24);
+        pixel = (pixel & 0xffffffU) + ((remaining * 83 / 255) << 16) +
+            ((remaining * 94 / 255) << 8) + (remaining * 112 / 255);
+    }
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof(info);
+    info.biWidth = static_cast<LONG>(bitmap.width);
+    info.biHeight = -static_cast<LONG>(bitmap.height);
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    info.biCompression = BI_RGB;
+    info.biSizeImage = static_cast<DWORD>(pixels.size() * sizeof(pixels[0]));
+    BITMAPFILEHEADER file{};
+    file.bfType = 0x4d42;
+    file.bfOffBits = sizeof(file) + sizeof(info);
+    file.bfSize = file.bfOffBits + info.biSizeImage;
+    FILE* stream = nullptr;
+    Check(_wfopen_s(&stream, path.c_str(), L"wb") == 0 && stream, "open Dock preview export");
+    const bool saved = std::fwrite(&file, sizeof(file), 1, stream) == 1 &&
+        std::fwrite(&info, sizeof(info), 1, stream) == 1 &&
+        std::fwrite(pixels.data(), sizeof(pixels[0]), pixels.size(), stream) == pixels.size();
+    Check(std::fclose(stream) == 0 && saved, "save rendered Dock preview");
 }
 void Scenario(bool visual) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -155,6 +236,75 @@ void Scenario(bool visual) {
             Check(inward > 1, "gallery slides inward from its Dock edge");
         } else Check(dx == 0 && dy == 0, "reduced motion shows the final gallery immediately");
     }
+    // Two similar Explorer-style windows: the gallery uses each current HWND
+    // caption even when its enumerated entry held an older title.
+    DockAppearance leftPreview;
+    leftPreview.edge = lume::dock::Edge::Left;
+    leftPreview.transparent = true;
+    leftPreview.iconScale = 125;
+    windows.push_back({"C:/A.exe", "过期的窗口标题", h2, false});
+    SetWindowTextW(first, L"主文件夹");
+    SetWindowTextW(second, L"jmetter");
+    const auto firstSnapshot = FixtureSnapshot(first, FirstFixtureColor);
+    const auto secondSnapshot = FixtureSnapshot(second, SecondFixtureColor);
+    auto previewItem = items[5];
+    previewItem.window = h1;
+    Check(dock.Show({previewItem}, leftPreview), "show running preview on an enlarged left Dock");
+    Pump(300);
+    Hover(dock, 0);
+    Pump(250);
+    const HWND leftGallery = Find(L"LumeNativeDockPreview");
+    RECT leftGalleryBounds{}, leftBarBounds{};
+    const auto leftMonitor = MonitorFromWindow(dock.Handle(), MONITOR_DEFAULTTONEAREST);
+    MONITORINFO leftMonitorInfo{sizeof(leftMonitorInfo)};
+    Check(leftGallery && IsWindowVisible(leftGallery) && GetWindowRect(leftGallery, &leftGalleryBounds) &&
+          GetWindowRect(dock.BarHandle(), &leftBarBounds) && GetMonitorInfoW(leftMonitor, &leftMonitorInfo),
+          "left gallery and work area are available");
+    Check(leftGalleryBounds.left >= leftBarBounds.right && leftGalleryBounds.top >= leftMonitorInfo.rcWork.top &&
+          leftGalleryBounds.right <= leftMonitorInfo.rcWork.right && leftGalleryBounds.bottom <= leftMonitorInfo.rcWork.bottom,
+          "left gallery stays inside the work area beside the enlarged Dock");
+    Check(dock.PreviewCaption(h1) == L"主文件夹" && dock.PreviewCaption(h2) == L"jmetter",
+          "every card draws the title of its own current source window");
+    const auto& bitmap = dock.PreviewBitmap();
+    const auto scale = [dpi = GetDpiForWindow(leftGallery)](int dip) { return MulDiv(dip, static_cast<int>(dpi), 96); };
+    const auto width = static_cast<int>(bitmap.width);
+    const auto height = static_cast<int>(bitmap.height);
+    Check(width == leftGalleryBounds.right - leftGalleryBounds.left &&
+        height == leftGalleryBounds.bottom - leftGalleryBounds.top &&
+        bitmap.pixels.size() == static_cast<std::size_t>(width) * height &&
+        width >= 2 * scale(100) && height > scale(90), "read the two rendered preview cards");
+    const auto pixel = [&](int x, int y) { return bitmap.pixels[static_cast<std::size_t>(y) * bitmap.width + x]; };
+    const auto alpha = [&](int x, int y) { return pixel(x, y) >> 24; };
+    const int firstCenter = width / 4, secondCenter = width * 3 / 4, gap = width / 2;
+    for (int y = scale(18); y <= scale(54); ++y) {
+        Check(alpha(firstCenter, y) >= 230 && alpha(secondCenter, y) >= 230,
+            "a continuous card surface joins each caption and thumbnail");
+        Check(alpha(gap, y) == 0, "the space between the two cards stays transparent");
+    }
+    Check(alpha(0, 0) < 32 && alpha(width - 1, 0) < 32, "outer card corners stay rounded");
+    const auto matchesColor = [](std::uint32_t actual, COLORREF expected) {
+        return std::abs(static_cast<int>((actual >> 16) & 255) - GetRValue(expected)) <= 3 &&
+               std::abs(static_cast<int>((actual >> 8) & 255) - GetGValue(expected)) <= 3 &&
+               std::abs(static_cast<int>(actual & 255) - GetBValue(expected)) <= 3;
+    };
+    Check(matchesColor(pixel(firstCenter, scale(72)), FirstFixtureColor) &&
+        matchesColor(pixel(secondCenter, scale(72)), SecondFixtureColor),
+        "each card contains pixels from its own source window");
+    ExportPreview(bitmap);
+
+    const auto click = [&](int x, int y) {
+        const auto point = MAKELPARAM(x, y);
+        SendMessageW(leftGallery, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        SendMessageW(leftGallery, WM_LBUTTONUP, 0, point);
+    };
+    click(gap, scale(28));
+    Check(!selected && IsWindowVisible(leftGallery), "clicking between cards does not select a window");
+    click(secondCenter, scale(28));
+    Check(selected == h2 && !IsWindowVisible(leftGallery), "the former caption gap activates its card's window");
+    CloseHandle(secondSnapshot);
+    CloseHandle(firstSnapshot);
+    windows.pop_back();
+
     items[5].window = h1;
     Check(dock.Show(items, false), "running Dock shows"); Pump(650);
     Hover(dock, 5);
@@ -242,7 +392,7 @@ void Scenario(bool visual) {
     Check(LumeWidgetMenu::ShowDockItem(dock.Handle(), {300, 300}, true, false, false, true) == 40,
         "pinned Dock menu starts with new collection instead of open location");
     dock.Stop(); DestroyWindow(first); DestroyWindow(second); CoUninitialize();
-    std::puts("PASS single/multiple previews, preview selection, gap transition, running reorder/refresh/cancel/identity, drag-out/back, section isolation, bottom menu actions");
+    std::puts("PASS single/multiple previews, unified cards on a scaled left Dock, preview selection, gap transition, running reorder/refresh/cancel/identity, drag-out/back, section isolation, bottom menu actions");
 }
 }
 int wmain(int argc, wchar_t** argv) {

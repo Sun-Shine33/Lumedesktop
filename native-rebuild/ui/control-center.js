@@ -1,4 +1,4 @@
-// Lume control center (control-center.html), opened from the Dock. The native
+// Legacy control center page (control-center.html). The native
 // window (platform/windows/control_center) runs every system call and sends
 // the state; the page only renders it and asks for changes.
 import {escapeHTML as h} from './dom.js';
@@ -38,11 +38,9 @@ const icon={
   chevron:svg('<path d="m6 8 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'),
   right:svg('<path d="m8 5 5 5-5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'),
   back:svg('<path d="m12 4.5-5.5 5.5 5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'),
-  up:svg('<path d="m6 12 4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'),
   check:svg('<path d="m5 10.4 3.2 3.1L15 6.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>'),
   refresh:svg('<path d="M15.5 6.5A6 6 0 1 0 16 11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path d="M16 3v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'),
   device:svg('<rect x="3" y="5" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7 17.5h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>'),
-  tray:svg('<rect x="3" y="4" width="14" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="7" cy="12" r="1.2" fill="currentColor"/><circle cx="10" cy="12" r="1.2" fill="currentColor"/><circle cx="13" cy="12" r="1.2" fill="currentColor"/>'),
   battery:svg('<rect x="2" y="6" width="14" height="8" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M17.5 8.5v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>'),
 };
 const signalLevel=signal=>signal>=75?4:signal>=50?3:signal>=25?2:1;
@@ -98,8 +96,7 @@ function mainPage(s){
     </div>
     ${slider('volume',volume,icon.volume,muted,s.audio.available,t('没有可用的音频输出','No audio output'))}
     ${slider('brightness',bright,icon.sun,false,s.brightness.available,t('当前显示器不支持调节亮度','Brightness cannot be adjusted on this display'))}
-    ${pickers.length?`<div class="cc-pickers${pickers.length===1?' is-single':''}">${pickers.join('')}</div>`:''}
-    ${s.tray?`<button type="button" class="cc-tray" data-cc-tray>${icon.tray}<span>${t('系统托盘图标','Notification icons')}</span>${icon.up}</button>`:''}`;
+    ${pickers.length?`<div class="cc-pickers${pickers.length===1?' is-single':''}">${pickers.join('')}</div>`:''}`;
 }
 
 // --- list pages ----------------------------------------------------------------
@@ -233,7 +230,6 @@ root.addEventListener('click',event=>{
     render();
   }
   else if(d.ccSettings)post('settings',{page:d.ccSettings});
-  else if(d.ccTray!==undefined)post('tray');
 });
 // Right-click a tile or slider to open its Windows settings page.
 root.addEventListener('contextmenu',event=>{

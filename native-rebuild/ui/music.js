@@ -3,7 +3,8 @@ import {musicCollectionKey} from './music-collections.js';
 import {musicPlayerPanel} from './music-player-panel.js';
 import {musicProviderButtons,MUSIC_PROVIDERS} from './music-provider-account.js';
 import {musicOnlineError,musicTrackLiked,canLikeMusicTrack} from './music-online.js';
-import {settingsFrame} from './settings-frame.js';
+import {musicDesktopPage} from './music-desktop.js';
+export {musicDesktopMaterials,musicDesktopPage} from './music-desktop.js';
 
 const icon = name => MUSIC_ICONS[name] || MUSIC_ICONS.queue;
 const text = value => typeof value === 'string' ? value : '';
@@ -148,6 +149,9 @@ export function musicPlaybackError(error) {
     'music-source-expired':'音乐平台登录已过期，请重新扫码登录',
     'music-source-network':'网络连接失败，请检查网络后重试',
     'music-source-unavailable':'音乐平台暂未提供可播放音源，请稍后重试',
+    'music-source-not-playable':'音乐平台未返回可播放音源，可以试试其他歌曲或音乐来源',
+    'music-source-protected-audio':'音乐平台仅提供受保护的音源，Lume 无法播放这首歌',
+    'music-source-unsupported':'音乐平台不支持当前播放方式，可以试试其他歌曲或音乐来源',
     'music-source-timeout':'获取音源超时，请检查网络后重试',
     'music-source-service':'音乐平台响应异常，请稍后重试',
     'music-source-rate-limited':'音乐平台请求过于频繁，请稍后重试',
@@ -349,19 +353,6 @@ function panel(state, view, preferences, background, library) {
   if(view.screen==='player')return (view.railPinned?'':dismiss)+playlistRail(state,view,library);
   return `${dismiss}<aside class="MusicPanel MusicQueuePanel" data-music-panel="queue" aria-label="播放队列">
     <header><h2>播放队列</h2>${control('clear-queue','清空播放列表','remove',{disabled:!state.queue.length})}${control('close-panel','关闭面板','close')}</header><div class="MusicPanelBody">${trackTable(state,state.queue,'',{queue:true})}</div></aside>`;
-}
-
-export function musicDesktopPage(controls={pending:true},tab='settings') {
-  const status=controls.error?'桌面音乐组件操作失败，请重试':
-    controls.pending?'':controls.enabled&&!controls.running?'桌面音乐组件未运行':'';
-  const body=`<div class="setting-row"><label for="music-desktop-enabled">启用组件</label>
-    <button id="music-desktop-enabled" type="button" role="switch" aria-label="音乐" aria-checked="${!!controls.enabled}"
-      class="switch${controls.enabled?' checked':''}" data-music-action="desktop-enabled" ${controls.pending?'disabled':''}><span></span></button></div>`;
-  return `<section class="MusicDesktopSettings" data-music-root data-screen="desktop">${settingsFrame({
-    title:'音乐',description:'在桌面显示 Lume 音乐的歌曲和进度，并控制播放、暂停与切歌。',
-    tab,body:tab==='settings'?body:'<div class="settings-details"><h3>音乐</h3><p>桌面音乐组件</p></div>',
-    status,error:!!controls.error,scope:'music-desktop',
-  })}</section>`;
 }
 
 export function musicPage(input = initialMusicState(), options = {}) {

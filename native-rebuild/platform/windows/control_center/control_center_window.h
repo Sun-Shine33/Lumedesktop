@@ -7,16 +7,17 @@
 namespace lume::platform::windows {
 namespace control_center { class PanelWorker; }
 // Lume's own control center, opened from the Dock's right end so Wi-Fi,
-// Bluetooth, hotspot, airplane mode, volume, output, brightness and the
-// notification icons stay reachable while the taskbar is hidden. Native
-// Direct2D/DirectWrite UI; system calls run on a worker thread.
+// Bluetooth, hotspot, airplane mode, volume, output and brightness stay
+// reachable while the taskbar is hidden. Native Direct2D/DirectWrite UI.
+// Bluetooth discovery uses a separate worker so Wi-Fi stays responsive.
 class ControlCenterWindow final {
   public:
     // The panel follows the Dock's material: Lume liquid or frosted glass,
     // or an opaque dark panel for "none".
-    enum class Material { Liquid, Frosted, None };
+    enum class Material { Liquid, Frosted, None, Acrylic };
     ControlCenterWindow();
-    explicit ControlCenterWindow(std::shared_ptr<control_center::PanelWorker> worker, std::function<bool(HWND,const wchar_t*)> openSettings = {});
+    explicit ControlCenterWindow(std::shared_ptr<control_center::PanelWorker> worker, std::function<bool(HWND,const wchar_t*)> openSettings = {},
+                                 std::shared_ptr<control_center::PanelWorker> bluetoothWorker = {});
     ~ControlCenterWindow();
     ControlCenterWindow(const ControlCenterWindow &) = delete;
     ControlCenterWindow &operator=(const ControlCenterWindow &) = delete;
@@ -36,6 +37,7 @@ class ControlCenterWindow final {
     struct Impl;
     std::shared_ptr<Impl> impl_;
     std::shared_ptr<control_center::PanelWorker> worker_;
+    std::shared_ptr<control_center::PanelWorker> bluetoothWorker_;
     std::function<bool(HWND,const wchar_t*)> openSettings_;
 };
 }  // namespace lume::platform::windows

@@ -2,6 +2,7 @@
 #include "core/widget/widget_preferences_store.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/notes/notes_page_window.h"
+#include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include "vendor/nlohmann/json.hpp"
 #include <algorithm>
 #include <set>
@@ -172,13 +173,16 @@ struct NotesSession::Impl {
             Broadcast(); return;
         }
         const auto request = materialSelection;
-        if (request && (command == 8 || command == 9)) {
-            request({NativeMaterialTarget::Note, command == 9, id, found->second->window.Handle()});
+        const bool acrylic = command == LumeWidgetMenu::AcrylicCommand;
+        if (request && (command == 8 || command == 9 || acrylic)) {
+            request({NativeMaterialTarget::Note, command == 9, id, found->second->window.Handle(), acrylic});
             return;
         }
         auto value = found->second->window.Bounds();
-        if (command == 8) value.frosted = false;
-        else if (command == 9) value.frosted = true;
+        if (command == 8 || command == 9 || acrylic) {
+            value.frosted = command == 9;
+            value.acrylic = acrylic;
+        }
         else if (command == 12) value.locked = !value.locked;
         else if (command == 10) {
             const auto x = value.x, y = value.y;
@@ -199,6 +203,7 @@ struct NotesSession::Impl {
         // the requested material on the latest committed note preferences.
         auto value = item->preferences;
         value.frosted = request.frosted;
+        value.acrylic = request.acrylic;
         DesktopPreferences(request.id, value);
         return State();
     }

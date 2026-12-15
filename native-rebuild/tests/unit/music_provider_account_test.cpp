@@ -111,7 +111,7 @@ void RuntimePreparationIsLazyAndRetryable() {
     auto options = Fixtures();
     options.prepareRuntime = [&](const Cancelled& cancelled, const std::function<void(std::string_view)>& phase) {
         CheckCancelled(cancelled); phase("downloading");
-        if (++prepares == 1) throw std::runtime_error("runtime-download");
+        if (++prepares == 1) throw std::runtime_error("runtime-integrity");
         phase("extracting");
     };
     options.load = [](Provider) { return Json{{"saved", "fixture"}}; };
@@ -123,7 +123,8 @@ void RuntimePreparationIsLazyAndRetryable() {
     State(session); session.DrainNotification();
     Require(prepares == 0 && reads == 0, "passive state delivery must not download music components");
     session.HandlePage({"snapshot"});
-    Require(Await([&] { return State(session)["accounts"][3]["error"] == "runtime-download"; }), "download failure reaches all queued restores");
+    Require(Await([&] { return State(session)["accounts"][3]["error"] == "runtime-integrity"; }),
+        "runtime integrity failure reaches all queued restores");
     session.HandlePage({"snapshot"});
     Require(prepares == 1 && reads == 0, "remaining providers and repeated snapshots never loop downloads");
     session.HandlePage({"refresh", Provider::QQ, 1});

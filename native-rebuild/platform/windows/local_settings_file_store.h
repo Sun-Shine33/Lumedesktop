@@ -43,15 +43,17 @@ std::string GetWallpaperRootPath(const std::string& preferred);
 std::string GetWallpaperRootPathFor(const std::wstring& programFolder);
 // Same, but an explicitly chosen directory wins when it can be written.
 std::string GetWallpaperRootPathFor(const std::wstring& programFolder, const std::string& preferred);
-// %LOCALAPPDATA%\Lume by default, or <install>\Data beside the program when that
-// chosen in Settings.
+// New profiles use <install>\Data when available. Existing profiles keep the
+// directory they actually used until the user chooses another one.
 std::string GetUserDataRootPath();
-// Stores a chosen data folder for the next launch (empty restores the default).
-bool SetDataDirectoryChoice(const std::string& directory);
+// Returns an error code or the empty string on success. Choosing the current
+// directory cancels a previous request. Neither operation moves live files.
+std::string SetDataDirectoryChoice(const std::string& directory, std::string& pending);
 std::string PendingDataDirectory();
 // Moves the data folder to a pending choice before anything reads it; on failure
 // the previous folder stays in use and error explains why.
 bool ApplyPendingDataMove(std::string& error);
+bool ApplyPendingDataMoveFor(const std::wstring& programFolder, std::string& error);
 std::string GetApplicationSettingsPath();
 std::string GetDiagnosticsPath();
 std::string GetAccountRootPath();

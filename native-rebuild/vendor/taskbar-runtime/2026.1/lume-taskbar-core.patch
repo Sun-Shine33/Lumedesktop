@@ -1,3 +1,23 @@
+diff --git a/Common/Common.vcxitems b/Common/Common.vcxitems
+index f1a4352..62c35a6 100644
+--- a/Common/Common.vcxitems
++++ b/Common/Common.vcxitems
+@@ -7,7 +7,7 @@
+   </PropertyGroup>
+   <ItemDefinitionGroup>
+     <ClCompile>
+-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(MSBuildThisFileDirectory)</AdditionalIncludeDirectories>
++      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);$(MSBuildThisFileDirectory);$(GeneratedFilesDir);$(LumeSystemProjectionDir)</AdditionalIncludeDirectories>
+     </ClCompile>
+   </ItemDefinitionGroup>
+   <ItemGroup>
+@@ -50,4 +50,4 @@
+   <ItemGroup>
+     <None Include="$(MSBuildThisFileDirectory)CppProject.props" />
+   </ItemGroup>
+-</Project>
+\ No newline at end of file
++</Project>
 diff --git a/Common/CppProject.props b/Common/CppProject.props
 index 6324f49..c267872 100644
 --- a/Common/CppProject.props
@@ -37,11 +57,356 @@ index 64ad1fe..94e7c03 100644
  #define UTF8_APP_NAME "TranslucentTB"
  #elif defined(BUILD_TYPE) && BUILD_TYPE == 1
  #define UTF8_APP_NAME "TranslucentTB (Canary)"
+diff --git a/Common/constants.hpp b/Common/constants.hpp
+index 90dbb8a..7bdcc91 100644
+--- a/Common/constants.hpp
++++ b/Common/constants.hpp
+@@ -14,7 +14,7 @@ static constexpr Util::null_terminated_wstring_view MUTEX_GUID = L"344635E9-9AE4
+ static constexpr Util::null_terminated_wstring_view TAP_READY_EVENT = L"TTBTAP_Ready";
+ 
+ // Current version of the API used for IPC with the TAP
+-static constexpr std::uint32_t TAP_API_VERSION = 4;
++static constexpr std::uint32_t TAP_API_VERSION = 5;
+ 
+ // Tray icon GUID
+ static constexpr GUID TRAY_GUID = { 0xA7E6B7AF, 0xDF89, 0x41BD, { 0x8D, 0x78, 0x60, 0xE5, 0x8F, 0x83, 0x3E, 0x0 } };
+diff --git a/Common/lumeattach.hpp b/Common/lumeattach.hpp
+new file mode 100644
+index 0000000..3a5a84d
+--- /dev/null
++++ b/Common/lumeattach.hpp
+@@ -0,0 +1,69 @@
++#pragma once
++#include <windows.h>
++#include <cstdint>
++#include <string>
++
++namespace lume {
++enum class AttachStage : std::uint32_t { None, LoadingXaml, ResolvingDiagnostics, InitializingDiagnostics, SubscribingTree, Ready, RegisteringService, LocatingPayload };
++struct AttachRecord { LONG sequence; std::uint32_t version, stage; HRESULT result; std::uint32_t attempt; };
++// The caller keeps its view alive while the hook installs. Consequently even
++// failed initialization that unloads the TAP DLL leaves its precise result
++// available to the caller. Names are session-local and scoped to Explorer PID.
++class AttachChannel {
++    HANDLE mapping_ = nullptr;
++    AttachRecord* value_ = nullptr;
++public:
++    explicit AttachChannel(DWORD explorer) noexcept {
++#ifdef LUME_TASKBAR_CORE
++        try {
++            const auto name = L"Local\\Lume.TaskbarAttach.v1." + std::to_wstring(explorer);
++            mapping_ = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(AttachRecord), name.c_str());
++            if (mapping_) value_ = static_cast<AttachRecord*>(MapViewOfFile(mapping_, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, sizeof(AttachRecord)));
++        } catch (...) { }
++#else
++        (void)explorer;
++#endif
++    }
++    ~AttachChannel() { if (value_) UnmapViewOfFile(value_); if (mapping_) CloseHandle(mapping_); }
++    void Publish(AttachStage stage, HRESULT result = S_OK, std::uint32_t attempt = 0) noexcept {
++        if (!value_) return;
++        // Installation and tree-subscription callbacks run on different
++        // threads. Acquire the sequence word; Increment alone permits two
++        // overlapping writers to expose an even, torn record.
++        for (unsigned i=0;i<100;++i) {
++            const auto before = InterlockedCompareExchange(&value_->sequence, 0, 0);
++            if ((before & 1) || InterlockedCompareExchange(&value_->sequence, before + 1, before) != before) {
++                SwitchToThread();
++                continue;
++            }
++            value_->version = 1; value_->stage = static_cast<std::uint32_t>(stage); value_->result = result; value_->attempt = attempt;
++            MemoryBarrier();
++            InterlockedExchange(&value_->sequence, static_cast<LONG>(static_cast<unsigned long>(before) + 2UL));
++            return;
++        }
++    }
++    AttachRecord Read() const noexcept {
++        if (!value_) return {};
++        for (unsigned i=0;i<5;++i) {
++            const auto first = InterlockedCompareExchange(&value_->sequence, 0, 0);
++            if (first & 1) continue;
++            const auto copy = *value_;
++            MemoryBarrier();
++            if (first == InterlockedCompareExchange(&value_->sequence, 0, 0)) return copy;
++        }
++        return {};
++    }
++};
++inline const char* AttachStageName(AttachStage stage) noexcept {
++    switch(stage) {
++        case AttachStage::LoadingXaml: return "xaml-load";
++        case AttachStage::ResolvingDiagnostics: return "xaml-resolve";
++        case AttachStage::InitializingDiagnostics: return "xaml-initialize";
++        case AttachStage::SubscribingTree: return "visual-tree-subscribe";
++        case AttachStage::RegisteringService: return "service-register";
++        case AttachStage::LocatingPayload: return "xaml-payload-location";
++        case AttachStage::Ready: return "xaml-ready";
++        default: return "xaml-ready-timeout";
++    }
++}
++}
+diff --git a/Common/lumestatus.hpp b/Common/lumestatus.hpp
+new file mode 100644
+index 0000000..09c799a
+--- /dev/null
++++ b/Common/lumestatus.hpp
+@@ -0,0 +1,48 @@
++#pragma once
++#include <windows.h>
++#include <cstdio>
++
++// Private Lume core-to-host telemetry. Never read from arbitrary Explorer
++// content, and never create a file unless the launching host supplied a path.
++namespace lume {
++inline void Report(const char* stage, HRESULT hr = S_OK, bool serviceReady = false,
++                   const char* effect = "initializing", const char* type = "unknown",
++                   DWORD registered = 0, DWORD backgrounds = 0, DWORD applied = 0) noexcept {
++#ifdef LUME_TASKBAR_CORE
++    try {
++        wchar_t file[32768]{};
++        const DWORD size = GetEnvironmentVariableW(L"LUME_TASKBAR_STATUS_FILE", file, 32768);
++        if (!size || size >= 32768) return;
++        DWORD explorer = 0;
++        if (const auto taskbar = FindWindowW(L"Shell_TrayWnd", nullptr)) GetWindowThreadProcessId(taskbar, &explorer);
++        char json[1024]{};
++        const int length = std::snprintf(json, sizeof(json),
++            "{\"schemaVersion\":1,\"pid\":%lu,\"explorerPid\":%lu,\"stage\":\"%s\",\"hresult\":%ld,\"serviceReady\":%s,\"taskbarType\":\"%s\",\"registeredTaskbars\":%lu,\"backgrounds\":%lu,\"appliedTaskbars\":%lu,\"effectStatus\":\"%s\",\"sampledTick\":%llu}",
++            GetCurrentProcessId(), explorer, stage, hr, serviceReady ? "true" : "false", type, registered, backgrounds, applied, effect, GetTickCount64());
++        if (length <= 0 || static_cast<size_t>(length) >= sizeof(json)) return;
++        // Keep the same file identity across heartbeats. The host opens its
++        // read handle with FILE_SHARE_READ only, so a reader and this writer
++        // cannot observe each other halfway through an update.
++        const auto handle = CreateFileW(file, GENERIC_WRITE | FILE_READ_ATTRIBUTES, FILE_SHARE_READ, nullptr,
++                                        OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
++        if (handle == INVALID_HANDLE_VALUE) return;
++        BY_HANDLE_FILE_INFORMATION info{};
++        if (GetFileInformationByHandle(handle, &info) && info.nNumberOfLinks == 1 &&
++            !(info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY))) {
++            DWORD written = 0;
++            if (WriteFile(handle, json, static_cast<DWORD>(length), &written, nullptr) && written == static_cast<DWORD>(length)) {
++                SetEndOfFile(handle);
++            }
++        }
++        CloseHandle(handle);
++    } catch (...) { }
++#else
++    (void)stage; (void)hr; (void)serviceReady; (void)effect; (void)type;
++    (void)registered; (void)backgrounds; (void)applied;
++#endif
++}
++inline HRESULT Failure(const char* stage, HRESULT hr) noexcept {
++    Report(stage, hr, false, "failed");
++    return hr;
++}
++}
+diff --git a/ExplorerTAP/ITaskbarAppearanceService.idl b/ExplorerTAP/ITaskbarAppearanceService.idl
+index 2318f99..d62fee8 100644
+--- a/ExplorerTAP/ITaskbarAppearanceService.idl
++++ b/ExplorerTAP/ITaskbarAppearanceService.idl
+@@ -14,4 +14,5 @@ interface ITaskbarAppearanceService : IUnknown
+ 	HRESULT RestoreAllTaskbarsToDefaultWhenProcessDies([in] DWORD pid);
+ 
+ 	HRESULT KillExplorerWhenPackageUninstalls([in, string] LPCWSTR packageFullName);
++	HRESULT QueryTaskbarAppearance([in] HWND taskbar, [out] BOOL* matched, [out] BOOL* initialized, [out] BOOL* applied);
+ };
+diff --git a/ExplorerTAP/api.cpp b/ExplorerTAP/api.cpp
+index 4081027..77d9caa 100644
+--- a/ExplorerTAP/api.cpp
++++ b/ExplorerTAP/api.cpp
+@@ -5,6 +5,8 @@
+ #include <wil/resource.h>
+ 
+ #include "constants.hpp"
++#include "lumestatus.hpp"
++#include "lumeattach.hpp"
+ #include "tapsite.hpp"
+ #include "taskbarappearanceservice.hpp"
+ #include "win32.hpp"
+@@ -17,41 +19,48 @@ LRESULT CALLBACK CallWndProc(int nCode, WPARAM wParam, LPARAM lParam) noexcept
+ 
+ HRESULT InjectExplorerTAP(HWND window, REFIID riid, LPVOID* ppv) try
+ {
++	lume::Report("proxy-register");
+ 	TaskbarAppearanceService::InstallProxyStub();
+ 
+ 	DWORD pid = 0;
+ 	const DWORD tid = GetWindowThreadProcessId(window, &pid);
+ 
++	lume::Report("explorer-read");
+ 	wil::unique_process_handle proc(OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid));
+ 	if (!proc) [[unlikely]]
+ 	{
+-		return HRESULT_FROM_WIN32(GetLastError());
++		return lume::Failure("explorer-read", HRESULT_FROM_WIN32(GetLastError()));
+ 	}
+ 
+ 	if (!DetourFindRemotePayload(proc.get(), EXPLORER_PAYLOAD, nullptr))
+ 	{
++		lume::Report("explorer-write");
+ 		proc.reset(OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_WRITE, false, pid));
+ 		if (!proc) [[unlikely]]
+ 		{
+-			return HRESULT_FROM_WIN32(GetLastError());
++			return lume::Failure("explorer-write", HRESULT_FROM_WIN32(GetLastError()));
+ 		}
+ 
+ 		static constexpr uint32_t content = 0xDEADBEEF;
+ 		if (!DetourCopyPayloadToProcess(proc.get(), EXPLORER_PAYLOAD, &content, sizeof(content))) [[unlikely]]
+ 		{
+-			return HRESULT_FROM_WIN32(GetLastError());
++			return lume::Failure("explorer-payload", HRESULT_FROM_WIN32(GetLastError()));
+ 		}
+ 	}
+ 
+ 	{
++		lume::AttachChannel channel(pid);
++		channel.Publish(lume::AttachStage::None);
++		lume::Report("ready-event");
+ 		const auto event = TAPSite::GetReadyEvent();
+ 
+ 		// InitializeXamlDiagnosticsEx pins the DLL forever in the target process - so we can discard the hook once it happens
+ 		// this has the bonus effect that if InitializeXamlDiagnosticsEx fails, the DLL gets unloaded.
++		lume::Report("explorer-hook");
+ 		wil::unique_hhook hook(SetWindowsHookEx(WH_CALLWNDPROC, CallWndProc, wil::GetModuleInstanceHandle(), tid));
+ 		if (!hook)
+ 		{
+-			return HRESULT_FROM_WIN32(GetLastError());
++			return lume::Failure("explorer-hook", HRESULT_FROM_WIN32(GetLastError()));
+ 		}
+ 
+ 		static constexpr DWORD READY_TIMEOUT =
+@@ -62,17 +71,25 @@ HRESULT InjectExplorerTAP(HWND window, REFIID riid, LPVOID* ppv) try
+ 			35000;
+ #endif
+ 
++		lume::Report("xaml-ready-wait");
+ 		if (!event.wait(READY_TIMEOUT)) [[unlikely]]
+ 		{
+-			return HRESULT_FROM_WIN32(WAIT_TIMEOUT);
++			const auto attach = channel.Read();
++			if (attach.version == 1 && FAILED(attach.result))
++				return lume::Failure(lume::AttachStageName(static_cast<lume::AttachStage>(attach.stage)), attach.result);
++			return lume::Failure("xaml-ready-timeout", HRESULT_FROM_WIN32(WAIT_TIMEOUT));
+ 		}
++		const auto attach = channel.Read();
++		if (attach.version == 1 && FAILED(attach.result))
++			return lume::Failure(lume::AttachStageName(static_cast<lume::AttachStage>(attach.stage)), attach.result);
+ 	}
+ 
++	lume::Report("service-connect");
+ 	winrt::com_ptr<IUnknown> service;
+ 	HRESULT hr = GetActiveObject(CLSID_TaskbarAppearanceService, nullptr, service.put());
+ 	if (FAILED(hr)) [[unlikely]]
+ 	{
+-		return hr;
++		return lume::Failure("service-connect", hr);
+ 	}
+ 
+ 	DWORD version = 0;
+@@ -81,17 +98,17 @@ HRESULT InjectExplorerTAP(HWND window, REFIID riid, LPVOID* ppv) try
+ 	{
+ 		if (version != TAP_API_VERSION)
+ 		{
+-			return HRESULT_FROM_WIN32(ERROR_PRODUCT_VERSION);
++			return lume::Failure("service-version", HRESULT_FROM_WIN32(ERROR_PRODUCT_VERSION));
+ 		}
+ 	}
+ 	else
+ 	{
+-		return hr;
++		return lume::Failure("service-version", hr);
+ 	}
+ 
+ 	return service.as(riid, ppv);
+ }
+ catch (...)
+ {
+-	return winrt::to_hresult();
++	return lume::Failure("attach-exception", winrt::to_hresult());
+ }
+diff --git a/ExplorerTAP/tapsite.cpp b/ExplorerTAP/tapsite.cpp
+index 0254549..9201efc 100644
+--- a/ExplorerTAP/tapsite.cpp
++++ b/ExplorerTAP/tapsite.cpp
+@@ -2,6 +2,7 @@
+ #include <format>
+ 
+ #include "constants.hpp"
++#include "lumeattach.hpp"
+ #include "util/string_macros.hpp"
+ #include "win32.hpp"
+ 
+@@ -18,39 +19,48 @@ wil::unique_event_nothrow TAPSite::GetReadyEvent()
+ 
+ DWORD TAPSite::Install(void*)
+ {
++	lume::AttachChannel channel(GetCurrentProcessId());
+ 	const auto event = GetReadyEvent();
+ 
+ 	auto [location, hr] = win32::GetDllLocation(wil::GetModuleInstanceHandle());
+ 	if (FAILED(hr)) [[unlikely]]
+ 	{
++		channel.Publish(lume::AttachStage::LocatingPayload, hr);
+ 		event.SetEvent();
+ 		return hr;
+ 	}
+ 
++	channel.Publish(lume::AttachStage::LoadingXaml);
+ 	const wil::unique_hmodule wux(LoadLibraryEx(L"Windows.UI.Xaml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32));
+ 	if (!wux) [[unlikely]]
+ 	{
++		const auto failure = HRESULT_FROM_WIN32(GetLastError());
++		channel.Publish(lume::AttachStage::LoadingXaml, failure);
+ 		event.SetEvent();
+-		return HRESULT_FROM_WIN32(GetLastError());
++		return failure;
+ 	}
+ 
+ 	const auto ixde = reinterpret_cast<PFN_INITIALIZE_XAML_DIAGNOSTICS_EX>(GetProcAddress(wux.get(), UTIL_STRINGIFY_UTF8(InitializeXamlDiagnosticsEx)));
+ 	if (!ixde) [[unlikely]]
+ 	{
++		const auto failure = HRESULT_FROM_WIN32(GetLastError());
++		channel.Publish(lume::AttachStage::ResolvingDiagnostics, failure);
+ 		event.SetEvent();
+-		return HRESULT_FROM_WIN32(GetLastError());
++		return failure;
+ 	}
+ 
+ 	DWORD pid = GetCurrentProcessId();
+ 	uint8_t attempts = 1;
+ 	do
+ 	{
++		channel.Publish(lume::AttachStage::InitializingDiagnostics, S_OK, attempts);
+ 		// We need this to exist because XAML Diagnostics can only be initialized once per thread
+ 		// future calls simply return S_OK without doing anything.
+ 		std::thread([&hr, ixde, pid, &location, conn = std::format(L"VisualDiagConnection{}", static_cast<int>(attempts))]
+ 		{
+ 			hr = ixde(conn.c_str(), pid, nullptr, location.c_str(), CLSID_TAPSite, nullptr);
+ 		}).join();
++		if (FAILED(hr)) channel.Publish(lume::AttachStage::InitializingDiagnostics, hr, attempts);
+ 
+ 		if (SUCCEEDED(hr))
+ 		{
+@@ -87,7 +97,13 @@ HRESULT TAPSite::SetSite(IUnknown *pUnkSite) try
+ }
+ catch (...)
+ {
+-	return winrt::to_hresult();
++	const auto failure = winrt::to_hresult();
++	if (pUnkSite) {
++		lume::AttachChannel channel(GetCurrentProcessId());
++		const auto current = channel.Read();
++		channel.Publish(current.version == 1 ? static_cast<lume::AttachStage>(current.stage) : lume::AttachStage::RegisteringService, failure);
++	}
++	return failure;
+ }
+ 
+ HRESULT TAPSite::GetSite(REFIID riid, void **ppvSite) noexcept
 diff --git a/ExplorerTAP/taskbarappearanceservice.cpp b/ExplorerTAP/taskbarappearanceservice.cpp
-index a96b181..7e02687 100644
+index f47ef79..2e9ddcf 100644
 --- a/ExplorerTAP/taskbarappearanceservice.cpp
 +++ b/ExplorerTAP/taskbarappearanceservice.cpp
-@@ -1,6 +1,8 @@
+@@ -1,10 +1,13 @@
  #include "taskbarappearanceservice.hpp"
  #include <RpcProxy.h>
  #include <shellapi.h>
@@ -50,7 +415,21 @@ index a96b181..7e02687 100644
  #include <wil/cppwinrt_helpers.h>
  #include <winrt/Windows.Management.Deployment.h>
  
-@@ -38,34 +40,10 @@ HRESULT TaskbarAppearanceService::SetTaskbarAppearance(HWND taskbar, TaskbarBrus
+ #include "constants.hpp"
++#include "lumeattach.hpp"
+ #include "util/color.hpp"
+ 
+ #include "XamlBlurBrush.h"
+@@ -20,6 +23,8 @@ TaskbarAppearanceService::TaskbarAppearanceService() :
+ 	m_RegisterCookie(0),
+ 	m_XamlThreadQueue(winrt::Windows::System::DispatcherQueue::GetForCurrentThread())
+ {
++	lume::AttachChannel channel(GetCurrentProcessId());
++	channel.Publish(lume::AttachStage::RegisteringService);
+ 	InstallProxyStub();
+ 	winrt::check_hresult(RegisterActiveObject(static_cast<ITaskbarAppearanceService*>(this), CLSID_TaskbarAppearanceService, ACTIVEOBJECT_STRONG, &m_RegisterCookie));
+ }
+@@ -38,34 +43,10 @@ HRESULT TaskbarAppearanceService::SetTaskbarAppearance(HWND taskbar, TaskbarBrus
  {
  	if (const auto info = GetTaskbarInfo(taskbar))
  	{
@@ -89,7 +468,7 @@ index a96b181..7e02687 100644
  	}
  
  	return S_OK;
-@@ -79,19 +57,10 @@ HRESULT TaskbarAppearanceService::SetTaskbarBlur(HWND taskbar, UINT color, FLOAT
+@@ -79,19 +60,10 @@ HRESULT TaskbarAppearanceService::SetTaskbarBlur(HWND taskbar, UINT color, FLOAT
  {
  	if (const auto info = GetTaskbarInfo(taskbar))
  	{
@@ -113,7 +492,7 @@ index a96b181..7e02687 100644
  	}
  
  	return S_OK;
-@@ -103,13 +72,11 @@ catch (...)
+@@ -103,13 +75,11 @@ catch (...)
  
  HRESULT TaskbarAppearanceService::ReturnTaskbarToDefaultAppearance(HWND taskbar) try
  {
@@ -131,7 +510,16 @@ index a96b181..7e02687 100644
  	}
  
  	return S_OK;
-@@ -152,9 +119,17 @@ catch (...)
+@@ -123,7 +93,7 @@ HRESULT TaskbarAppearanceService::SetTaskbarBorderVisibility(HWND taskbar, BOOL
+ {
+ 	for (const auto& [handle, info] : m_Taskbars)
+ 	{
+-		if (GetAncestor(info.window, GA_PARENT) == taskbar)
++		if (GetAncestor(info.window, GA_ROOT) == taskbar)
+ 		{
+ 			if (visible)
+ 			{
+@@ -152,9 +122,17 @@ catch (...)
  
  HRESULT TaskbarAppearanceService::RestoreAllTaskbarsToDefault() try
  {
@@ -150,22 +538,28 @@ index a96b181..7e02687 100644
  		RestoreDefaultControlFill(info.border);
  	}
  
-@@ -230,15 +205,29 @@ catch (...)
+@@ -231,51 +209,54 @@ catch (...)
  
  void TaskbarAppearanceService::RegisterTaskbar(InstanceHandle frameHandle, HWND window)
  {
 -	m_Taskbars.insert_or_assign(frameHandle, TaskbarInfo { { }, { }, window });
-+	std::shared_ptr<BackgroundState> previous;
-+	if (const auto it = m_Taskbars.find(frameHandle); it != m_Taskbars.end()) previous = it->second.background;
-+	m_Taskbars.insert_or_assign(frameHandle, TaskbarInfo { std::make_shared<BackgroundState>(), { }, window });
-+	if (previous) CancelBackground(previous);
++	// XAML can announce a background before its source has acquired Content.
++	// Retain that control while the frame-to-HWND binding finishes.
++	m_Taskbars.try_emplace(frameHandle).first->second.window = window;
  }
  
  void TaskbarAppearanceService::RegisterTaskbarBackground(InstanceHandle frameHandle, wux::Shapes::Shape element)
  {
++	m_Taskbars.try_emplace(frameHandle);
  	if (const auto it = m_Taskbars.find(frameHandle); it != m_Taskbars.end())
  	{
 -		it->second.background.control = element;
+-
+-		// sometimes we may see objects come with their fill set to null, wait until the system initialized it before
+-		// we start messing with it
+-		// in the future if the taskbar doesn't change the original brush, but tries to change the entire brush
+-		// this could be useful to suppress it and update the saved brush
+-		element.RegisterPropertyChangedCallback(wux::Shapes::Shape::FillProperty(), { get_weak(), &TaskbarAppearanceService::OnTaskbarBackgroundUpdated });
 -		it->second.background.originalFill = element.Fill();
 +		auto previous = it->second.background;
 +		if (previous->control == element)
@@ -183,21 +577,58 @@ index a96b181..7e02687 100644
  	}
  }
  
-@@ -253,7 +242,12 @@ void TaskbarAppearanceService::RegisterTaskbarBorder(InstanceHandle frameHandle,
+ void TaskbarAppearanceService::RegisterTaskbarBorder(InstanceHandle frameHandle, wux::Shapes::Shape element)
+ {
++	m_Taskbars.try_emplace(frameHandle);
+ 	if (const auto it = m_Taskbars.find(frameHandle); it != m_Taskbars.end())
+ 	{
+-		it->second.border.control = element;
+-
+-		element.RegisterPropertyChangedCallback(wux::Shapes::Shape::FillProperty(), { get_weak(), &TaskbarAppearanceService::OnTaskbarBorderUpdated });
+-		it->second.border.originalFill = element.Fill();
++		auto& border = it->second.border;
++		if (border.control && border.fillChangedToken) border.control.UnregisterPropertyChangedCallback(wux::Shapes::Shape::FillProperty(), *border.fillChangedToken);
++		border.control = element;
++		border.originalFill = element.Fill();
++		border.fillChangedToken = element.RegisterPropertyChangedCallback(wux::Shapes::Shape::FillProperty(), { get_weak(), &TaskbarAppearanceService::OnTaskbarBorderUpdated });
+ 	}
+ }
  
  void TaskbarAppearanceService::UnregisterTaskbar(InstanceHandle frameHandle)
  {
--	m_Taskbars.erase(frameHandle);
+-	if (auto it = m_Taskbars.find(frameHandle); it != m_Taskbars.end())
 +	if (const auto it = m_Taskbars.find(frameHandle); it != m_Taskbars.end())
-+	{
+ 	{
+-		const auto fillProperty = wux::Shapes::Shape::FillProperty();
+-		if (it->second.background.fillChangedToken != 0)
+-		{
+-			it->second.background.control.UnregisterPropertyChangedCallback(fillProperty, it->second.background.fillChangedToken);
+-		}
+-
+-		if (it->second.border.fillChangedToken != 0)
+-		{
+-			it->second.border.control.UnregisterPropertyChangedCallback(fillProperty, it->second.border.fillChangedToken);
+-		}
+-
 +		auto previous = it->second.background;
-+		m_Taskbars.erase(it);
++		if (it->second.border.control && it->second.border.fillChangedToken)
++			it->second.border.control.UnregisterPropertyChangedCallback(wux::Shapes::Shape::FillProperty(), *it->second.border.fillChangedToken);
+ 		m_Taskbars.erase(it);
 +		CancelBackground(previous);
-+	}
+ 	}
  }
  
- TaskbarAppearanceService::~TaskbarAppearanceService()
-@@ -273,6 +267,9 @@ TaskbarAppearanceService::~TaskbarAppearanceService()
+@@ -287,8 +268,8 @@ TaskbarAppearanceService::~TaskbarAppearanceService()
+ 		m_PackageCatalog.PackageUninstalling(m_PackageUninstallingToken);
+ 
+ 		m_PackageBeingWatched.clear();
+-		m_PackageUpdatingToken = { };
+ 		m_PackageUninstallingToken = { };
++		m_PackageUpdatingToken = { };
+ 		m_PackageCatalog = nullptr;
+ 	}
+ 
+@@ -298,6 +279,9 @@ TaskbarAppearanceService::~TaskbarAppearanceService()
  
  	m_Process.reset();
  
@@ -207,21 +638,51 @@ index a96b181..7e02687 100644
  	winrt::check_hresult(RestoreAllTaskbarsToDefault());
  	winrt::check_hresult(RevokeActiveObject(m_RegisterCookie, nullptr));
  }
-@@ -334,6 +331,93 @@ std::optional<TaskbarAppearanceService::TaskbarInfo> TaskbarAppearanceService::G
+@@ -346,20 +330,11 @@ void TaskbarAppearanceService::OnPackageUninstalling(const wam::PackageCatalog&,
+ 	}
+ }
+ 
+-void TaskbarAppearanceService::OnPackageUpdating(const wam::PackageCatalog&, const wam::PackageUpdatingEventArgs &args)
+-{
+-	if (args.SourcePackage().Id().FullName() == m_PackageBeingWatched)
+-	{
+-		// kill explorer to force the system to restart it, thereby unloading our DLL.
+-		TerminateProcess(GetCurrentProcess(), 0);
+-	}
+-}
+-
+ std::optional<TaskbarAppearanceService::TaskbarInfo> TaskbarAppearanceService::GetTaskbarInfo(HWND taskbar)
+ {
+ 	for (const auto& [handle, info] : m_Taskbars)
+ 	{
+-		if (GetAncestor(info.window, GA_PARENT) == taskbar)
++		if (GetAncestor(info.window, GA_ROOT) == taskbar)
+ 		{
+ 			return info;
+ 		}
+@@ -368,26 +343,94 @@ std::optional<TaskbarAppearanceService::TaskbarInfo> TaskbarAppearanceService::G
  	return std::nullopt;
  }
  
+-void TaskbarAppearanceService::OnTaskbarBackgroundUpdated(const wux::DependencyObject &sender, const wux::DependencyProperty&)
 +void TaskbarAppearanceService::StopWatchingFill(const std::shared_ptr<BackgroundState>& state) noexcept
-+{
+ {
+-	for (auto& [handle, info] : m_Taskbars)
 +	if (const auto token = std::exchange(state->fillToken, std::nullopt); token && state->control)
-+	{
+ 	{
+-		if (sender == info.background.control && !info.background.originalFill)
+-		{
+-			info.background.originalFill = info.background.control.Fill();
+-		}
 +		try { state->control.UnregisterPropertyChangedCallback(wux::Shapes::Shape::FillProperty(), *token); }
 +		catch (...) { } // A stale notification is guarded by active/originalFill and weak ownership.
-+	}
-+}
-+
+ 	}
+ }
+ 
+-void TaskbarAppearanceService::OnTaskbarBorderUpdated(const wux::DependencyObject &sender, const wux::DependencyProperty&)
 +void TaskbarAppearanceService::CancelBackground(const std::shared_ptr<BackgroundState>& state) noexcept
-+{
+ {
+-	for (auto& [handle, info] : m_Taskbars)
 +	state->active = false;
 +	state->requested.reset();
 +	++state->revision;
@@ -232,38 +693,44 @@ index a96b181..7e02687 100644
 +{
 +	if (!state->active || !state->control) return;
 +	if (!state->originalFill)
-+	{
+ 	{
+-		if (sender == info.border.control && !info.border.originalFill)
 +		auto original = state->control.Fill();
 +		if (!state->active || !original) return;
 +		state->originalFill = std::move(original);
-+		StopWatchingFill(state);
 +	}
-+	if (!state->active || !state->requested) return;
++	if (!state->active || !state->requested || state->applying) return;
 +	const auto request = *state->requested;
 +	const auto revision = state->revision;
 +	auto brush = CreateBackgroundBrush(state->control, request);
-+	if (state->active && state->requested && state->revision == revision) state->control.Fill(brush);
++	if (state->active && state->requested && state->revision == revision) {
++		state->applying = true;
++		const auto reset = wil::scope_exit([&] { state->applying = false; });
++		state->control.Fill(brush);
++	}
 +}
 +
 +void TaskbarAppearanceService::WatchBackgroundFill(const std::shared_ptr<BackgroundState>& state)
 +{
-+	if (!state->active || !state->control || state->originalFill || state->fillToken) return;
++	if (!state->active || !state->control || state->fillToken) return;
 +	const auto weakSelf = get_weak();
 +	const std::weak_ptr<BackgroundState> weakState = state;
 +	auto control = state->control;
 +	const auto token = control.RegisterPropertyChangedCallback(wux::Shapes::Shape::FillProperty(),
 +		[weakSelf, weakState](auto&&, auto&&) noexcept
-+		{
+ 		{
+-			info.border.originalFill = info.border.control.Fill();
+-		}
 +			try
 +			{
 +				if (const auto self = weakSelf.get())
-+					if (const auto current = weakState.lock(); current && current->active && !current->originalFill)
++					if (const auto current = weakState.lock(); current && current->active && !current->applying)
 +						self->TryApplyBackground(current);
 +			}
 +			catch (...) { } // Do not let deferred initialization throw into Explorer.
 +		});
 +	// Registration may reenter; do not attach a token to a retired or already captured state.
-+	if (state->active && !state->originalFill) state->fillToken = token;
++	if (state->active) state->fillToken = token;
 +	else
 +	{
 +		try { control.UnregisterPropertyChangedCallback(wux::Shapes::Shape::FillProperty(), token); }
@@ -288,7 +755,7 @@ index a96b181..7e02687 100644
 +		brush.BackgroundSource(wux::Media::AcrylicBackgroundSource::Backdrop);
 +		brush.TintColor(tint);
 +		return brush;
-+	}
+ 	}
 +	if (request.brush == SolidColor)
 +	{
 +		wux::Media::SolidColorBrush brush;
@@ -296,13 +763,47 @@ index a96b181..7e02687 100644
 +		return brush;
 +	}
 +	return nullptr;
-+}
-+
+ }
+ 
  void TaskbarAppearanceService::RestoreDefaultControlFill(const ControlInfo<wux::Shapes::Shape> &info)
+@@ -402,3 +445,35 @@ void TaskbarAppearanceService::ProcessWaitCallback(void* parameter, BOOLEAN)
  {
- 	if (info.control && info.originalFill)
+ 	reinterpret_cast<TaskbarAppearanceService *>(parameter)->OnProcessDied();
+ }
++
++void TaskbarAppearanceService::OnPackageUpdating(const wam::PackageCatalog&, const wam::PackageUpdatingEventArgs& args)
++{
++    if (args.SourcePackage().Id().FullName() == m_PackageBeingWatched) TerminateProcess(GetCurrentProcess(), 0);
++}
++void TaskbarAppearanceService::OnTaskbarBorderUpdated(const wux::DependencyObject& sender, const wux::DependencyProperty&)
++{
++    for (auto& [handle, info] : m_Taskbars)
++        if (sender == info.border.control && !info.border.originalFill) info.border.originalFill = info.border.control.Fill();
++}
++HRESULT TaskbarAppearanceService::QueryTaskbarAppearance(HWND taskbar, BOOL* matched, BOOL* initialized, BOOL* applied) try
++{
++    if (!matched || !initialized || !applied) return E_POINTER;
++    *matched = *initialized = *applied = FALSE;
++    if (const auto info = GetTaskbarInfo(taskbar)) {
++        *matched = TRUE;
++        const auto state = info->background;
++        *initialized = state->active && state->control && state->originalFill;
++        if (*initialized && state->requested) {
++            // Read the live XAML brush on its UI thread. This is independent of
++            // successful COM transport and of merely having queued a request.
++            const auto brush = state->control.Fill().try_as<wux::Media::SolidColorBrush>();
++            *applied = brush && brush.Color().A == 0;
++            if (!*applied) {
++                TryApplyBackground(state);
++                const auto retry = state->control.Fill().try_as<wux::Media::SolidColorBrush>();
++                *applied = retry && retry.Color().A == 0;
++            }
++        }
++    }
++    return S_OK;
++} catch (...) { return winrt::to_hresult(); }
 diff --git a/ExplorerTAP/taskbarappearanceservice.hpp b/ExplorerTAP/taskbarappearanceservice.hpp
-index 5ca70ea..24c181e 100644
+index 93269df..6a169f4 100644
 --- a/ExplorerTAP/taskbarappearanceservice.hpp
 +++ b/ExplorerTAP/taskbarappearanceservice.hpp
 @@ -1,4 +1,6 @@
@@ -312,10 +813,22 @@ index 5ca70ea..24c181e 100644
  #include <optional>
  #include <unordered_map>
  #include <xamlOM.h>
-@@ -57,15 +59,36 @@ private:
- 		wux::Media::Brush originalFill = nullptr;
- 	};
+@@ -38,6 +40,7 @@ public:
+ 	HRESULT STDMETHODCALLTYPE RestoreAllTaskbarsToDefaultWhenProcessDies(DWORD pid) override;
  
+ 	HRESULT STDMETHODCALLTYPE KillExplorerWhenPackageUninstalls(LPCWSTR packageFullName) override;
++	HRESULT STDMETHODCALLTYPE QueryTaskbarAppearance(HWND taskbar, BOOL* matched, BOOL* initialized, BOOL* applied) override;
+ 
+ 	void RegisterTaskbar(InstanceHandle frameHandle, HWND window);
+ 	void RegisterTaskbarBackground(InstanceHandle frameHandle, wux::Shapes::Shape element);
+@@ -55,22 +58,42 @@ private:
+ 	{
+ 		T control = nullptr;
+ 		wux::Media::Brush originalFill = nullptr;
+-		int64_t fillChangedToken = 0;
++		std::optional<int64_t> fillChangedToken;
++	};
++
 +	struct AppearanceRequest
 +	{
 +		TaskbarBrush brush;
@@ -329,19 +842,26 @@ index 5ca70ea..24c181e 100644
 +		std::optional<int64_t> fillToken;
 +		uint64_t revision = 0;
 +		bool active = true;
-+	};
-+
++		bool applying = false;
+ 	};
+ 
  	struct TaskbarInfo
  	{
 -		ControlInfo<wux::Shapes::Shape> background, border;
+-		HWND window;
 +		std::shared_ptr<BackgroundState> background = std::make_shared<BackgroundState>();
 +		ControlInfo<wux::Shapes::Shape> border;
- 		HWND window;
++		HWND window = nullptr;
  	};
  
  	winrt::fire_and_forget OnProcessDied();
  	void OnPackageUninstalling(const wam::PackageCatalog &catalog, const wam::PackageUninstallingEventArgs &args);
- 	std::optional<TaskbarInfo> GetTaskbarInfo(HWND taskbar);
+ 	void OnPackageUpdating(const wam::PackageCatalog &catalog, const wam::PackageUpdatingEventArgs &args);
+-	std::optional<TaskbarInfo> GetTaskbarInfo(HWND taskbar);
+-
+-	void OnTaskbarBackgroundUpdated(const wux::DependencyObject &sender, const wux::DependencyProperty &dp);
+ 	void OnTaskbarBorderUpdated(const wux::DependencyObject &sender, const wux::DependencyProperty &dp);
++	std::optional<TaskbarInfo> GetTaskbarInfo(HWND taskbar);
 +	void WatchBackgroundFill(const std::shared_ptr<BackgroundState>& state);
 +	static void StopWatchingFill(const std::shared_ptr<BackgroundState>& state) noexcept;
 +	static void CancelBackground(const std::shared_ptr<BackgroundState>& state) noexcept;
@@ -350,6 +870,164 @@ index 5ca70ea..24c181e 100644
  
  	static void RestoreDefaultControlFill(const ControlInfo<wux::Shapes::Shape> &info);
  	static void NTAPI ProcessWaitCallback(void *parameter, BOOLEAN timedOut);
+diff --git a/ExplorerTAP/visualtreewatcher.cpp b/ExplorerTAP/visualtreewatcher.cpp
+index f1479d6..b4873d3 100644
+--- a/ExplorerTAP/visualtreewatcher.cpp
++++ b/ExplorerTAP/visualtreewatcher.cpp
+@@ -1,4 +1,5 @@
+ #include "visualtreewatcher.hpp"
++#include "lumeattach.hpp"
+ #include <windows.ui.xaml.hosting.desktopwindowxamlsource.h>
+ #include "undefgetcurrenttime.h"
+ #include <winrt/Windows.UI.Xaml.Hosting.h>
+@@ -14,7 +15,12 @@ VisualTreeWatcher::VisualTreeWatcher(winrt::com_ptr<IUnknown> site, wil::unique_
+ 	std::thread([self_strong = get_strong()]
+ 	{
+ 		// AdviseVisualTreeChange is special-cased to bring us to the UI thread for the callback.
+-		winrt::check_hresult(self_strong->m_XamlDiagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(self_strong.get()));
++		lume::AttachChannel channel(GetCurrentProcessId());
++		channel.Publish(lume::AttachStage::SubscribingTree);
++		try {
++			const auto hr = self_strong->m_XamlDiagnostics.as<IVisualTreeService3>()->AdviseVisualTreeChange(self_strong.get());
++			channel.Publish(SUCCEEDED(hr) ? lume::AttachStage::Ready : lume::AttachStage::SubscribingTree, hr);
++		} catch (...) { channel.Publish(lume::AttachStage::SubscribingTree, winrt::to_hresult()); }
+ 		self_strong->m_ReadyEvent.SetEvent();
+ 	}).detach();
+ }
+@@ -42,36 +48,7 @@ HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation relation, Visu
+ 		}
+ 		else if (type_view == L"Taskbar.TaskbarFrame")
+ 		{
+-			// assume it goes DesktopWindowXamlSource -> RootGrid -> TaskbarFrame.
+-			// we need RootGrid's pointer to find the right source based on its contents.
+-			const auto rootGrid = FromHandle<wux::UIElement>(relation.Parent);
+-
+-			for (auto it = m_NonMatchingXamlSources.begin(); it != m_NonMatchingXamlSources.end(); ++it)
+-			{
+-				const auto xamlSource = FromHandle<wuxh::DesktopWindowXamlSource>(*it);
+-				wux::UIElement content = nullptr;
+-				try
+-				{
+-					content = xamlSource.Content();
+-				}
+-				catch (const winrt::hresult_wrong_thread&)
+-				{
+-					continue;
+-				}
+-
+-				if (content == rootGrid)
+-				{
+-					const auto nativeSource = xamlSource.as<IDesktopWindowXamlSourceNative>();
+-
+-					HWND hwnd = nullptr;
+-					winrt::check_hresult(nativeSource->get_WindowHandle(&hwnd));
+-
+-					m_AppearanceService->RegisterTaskbar(element.Handle, hwnd);
+-					m_NonMatchingXamlSources.erase(it);
+-
+-					break;
+-				}
+-			}
++			m_PendingFrames.insert_or_assign(element.Handle, relation.Parent);
+ 		}
+ 		else if (type_view == winrt::name_of<wux::Shapes::Rectangle>())
+ 		{
+@@ -80,7 +57,7 @@ HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation relation, Visu
+ 			const auto backgroundStroke = name_view == L"BackgroundStroke";
+ 			if (backgroundFill || backgroundStroke)
+ 			{
+-				if (const auto frame = FindParent(L"TaskbarFrame", FromHandle<wux::FrameworkElement>(relation.Parent)))
++				if (const auto frame = FindParent(L"TaskbarFrame", FromHandle<wux::FrameworkElement>(element.Handle)))
+ 				{
+ 					InstanceHandle handle = 0;
+ 					winrt::check_hresult(m_XamlDiagnostics->GetHandleFromIInspectable(static_cast<::IInspectable*>(winrt::get_abi(frame)), &handle));
+@@ -98,12 +75,14 @@ HRESULT VisualTreeWatcher::OnVisualTreeChange(ParentChildRelation relation, Visu
+ 			}
+ 		}
+ 
++		BindPendingFrames();
+ 		break;
+ 	}
+ 
+ 	case Remove: // only element.Handle is valid
+ 		m_AppearanceService->UnregisterTaskbar(element.Handle);
+ 		m_NonMatchingXamlSources.erase(element.Handle);
++		m_PendingFrames.erase(element.Handle);
+ 		break;
+ 	}
+ 
+@@ -114,6 +93,35 @@ catch (...)
+ 	return winrt::to_hresult();
+ }
+ 
++void VisualTreeWatcher::BindPendingFrames()
++{
++	for (auto frame = m_PendingFrames.begin(); frame != m_PendingFrames.end();) {
++		bool matched = false;
++		try {
++			const auto frameElement = FromHandle<wux::DependencyObject>(frame->first);
++			for (const auto sourceHandle : m_NonMatchingXamlSources) {
++				try {
++					const auto source = FromHandle<wuxh::DesktopWindowXamlSource>(sourceHandle);
++					const auto content = source.Content();
++					if (!content) continue;
++					bool containsFrame = false;
++					for (auto ancestor = frameElement; ancestor; ancestor = wux::Media::VisualTreeHelper::GetParent(ancestor)) {
++						if (ancestor == content) { containsFrame = true; break; }
++					}
++					if (!containsFrame) continue;
++					HWND hwnd = nullptr;
++					winrt::check_hresult(source.as<IDesktopWindowXamlSourceNative>()->get_WindowHandle(&hwnd));
++					if (!hwnd) continue;
++					m_AppearanceService->RegisterTaskbar(frame->first, hwnd);
++					matched = true;
++					break;
++				} catch (const winrt::hresult_wrong_thread&) { }
++			}
++		} catch (const winrt::hresult_error&) { }
++		if (matched) frame = m_PendingFrames.erase(frame); else ++frame;
++	}
++}
++
+ HRESULT VisualTreeWatcher::OnElementStateChanged(InstanceHandle, VisualElementState, LPCWSTR) noexcept
+ {
+ 	return S_OK;
+@@ -124,7 +132,7 @@ wux::FrameworkElement VisualTreeWatcher::FindParent(std::wstring_view name, wux:
+ 	const auto parent = wux::Media::VisualTreeHelper::GetParent(element).try_as<wux::FrameworkElement>();
+ 	if (parent)
+ 	{
+-		if (parent.Name() == name)
++		if (parent.Name() == name || (name == L"TaskbarFrame" && winrt::get_class_name(parent) == L"Taskbar.TaskbarFrame"))
+ 		{
+ 			return parent;
+ 		}
+diff --git a/ExplorerTAP/visualtreewatcher.hpp b/ExplorerTAP/visualtreewatcher.hpp
+index 87263fd..5707c03 100644
+--- a/ExplorerTAP/visualtreewatcher.hpp
++++ b/ExplorerTAP/visualtreewatcher.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include <string_view>
+ #include <unordered_set>
++#include <unordered_map>
+ #include <xamlOM.h>
+ #include "winrt.hpp"
+ #include "undefgetcurrenttime.h"
+@@ -25,6 +26,7 @@ private:
+ 	HRESULT STDMETHODCALLTYPE OnElementStateChanged(InstanceHandle element, VisualElementState elementState, LPCWSTR context) noexcept override;
+ 
+ 	wux::FrameworkElement FindParent(std::wstring_view name, wux::FrameworkElement element);
++	void BindPendingFrames();
+ 
+ 	template<typename T>
+ 	T FromHandle(InstanceHandle handle)
+@@ -38,5 +40,6 @@ private:
+ 	winrt::com_ptr<IXamlDiagnostics> m_XamlDiagnostics;
+ 	winrt::com_ptr<TaskbarAppearanceService> m_AppearanceService;
+ 	std::unordered_set<InstanceHandle> m_NonMatchingXamlSources;
++	std::unordered_map<InstanceHandle, InstanceHandle> m_PendingFrames;
+ 	wil::unique_event_nothrow m_ReadyEvent; // keep a hold of the event so it stays set
+ };
 diff --git a/TranslucentTB/TranslucentTB.vcxproj b/TranslucentTB/TranslucentTB.vcxproj
 index 5a48435..2480da5 100644
 --- a/TranslucentTB/TranslucentTB.vcxproj
@@ -371,7 +1049,7 @@ index 5a48435..2480da5 100644
 \ No newline at end of file
 +</Project>
 diff --git a/TranslucentTB/application.cpp b/TranslucentTB/application.cpp
-index b39a5f4..b16c343 100644
+index f650d09..d9fd323 100644
 --- a/TranslucentTB/application.cpp
 +++ b/TranslucentTB/application.cpp
 @@ -114,10 +114,12 @@ Application::Application(HINSTANCE hInst, std::optional<std::filesystem::path> s
@@ -387,21 +1065,80 @@ index b39a5f4..b16c343 100644
  }
  
  void Application::OpenDonationPage()
-@@ -178,6 +180,9 @@ winrt::fire_and_forget Application::Shutdown()
- 	if (!m_ShuttingDown)
+@@ -177,6 +179,9 @@ winrt::fire_and_forget Application::Shutdown()
+ 	// to close the welcome page, which tries to shutdown the app.
+ 	if (!m_ShuttingDown.exchange(true))
  	{
- 		m_ShuttingDown = true;
 +#ifdef LUME_TASKBAR_CORE
 +		m_Worker.RestoreTaskbarBeforeShutdown();
 +#endif
  		const bool hasWelcomePage = m_WelcomePage != nullptr;
  
  		bool canExit = true;
+diff --git a/TranslucentTB/loadabledll.cpp b/TranslucentTB/loadabledll.cpp
+index 327b9dc..29df8c5 100644
+--- a/TranslucentTB/loadabledll.cpp
++++ b/TranslucentTB/loadabledll.cpp
+@@ -1,4 +1,5 @@
+ #include "loadabledll.hpp"
++#include "lumestatus.hpp"
+ #include <format>
+ #include <wil/win32_helpers.h>
+ 
+@@ -51,6 +52,7 @@ std::filesystem::path LoadableDll::GetDllPath(const std::optional<std::filesyste
+ 		{
+ 			if (err.category() == std::system_category() && err.value() == ERROR_SHARING_VIOLATION)
+ 			{
++				lume::Failure("payload-in-use", HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION));
+ 				Localization::ShowLocalizedMessageBox(IDS_RESTART_REQUIRED, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND).join();
+ 				ExitProcess(1);
+ 			}
+diff --git a/TranslucentTB/main.cpp b/TranslucentTB/main.cpp
+index 0b4a203..e3e5ee0 100644
+--- a/TranslucentTB/main.cpp
++++ b/TranslucentTB/main.cpp
+@@ -8,6 +8,8 @@
+ #include <winrt/Windows.ApplicationModel.Activation.h>
+ 
+ #include "application.hpp"
++#include "lumestatus.hpp"
++#include <shellapi.h>
+ #include "constants.hpp"
+ #include "mainappwindow.hpp"
+ #include "../ProgramLog/error/win32.hpp"
+@@ -96,6 +98,27 @@ _Use_decl_annotations_ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, wchar
+ 	SetThreadDescription(GetCurrentThread(), APP_NAME L" Main Thread");
+ #endif
+ 
++#ifdef LUME_TASKBAR_CORE
++    int argc = 0;
++    bool statusProbe = false;
++    if (auto args = CommandLineToArgvW(GetCommandLineW(), &argc)) {
++        for (int i=1;i+1<argc;++i) {
++            if (wcscmp(args[i], L"--lume-status-file") == 0) SetEnvironmentVariableW(L"LUME_TASKBAR_STATUS_FILE", args[++i]);
++            else if (wcscmp(args[i], L"--lume-status-probe") == 0) {
++                SetEnvironmentVariableW(L"LUME_TASKBAR_STATUS_FILE", args[++i]);
++                statusProbe = true;
++            }
++        }
++        LocalFree(args);
++    }
++    if (statusProbe) {
++        // This path stops before app, XAML, hooks, settings, mutex or shell
++        // mutation. It verifies the real payload's dependency/CLI boundary.
++        lume::Report("protocol-probe", S_OK, false, "inactive");
++        return 0;
++    }
++    lume::Report("starting");
++#endif
+ 	auto storageFolder = UWP::GetAppStorageFolder();
+ 	Log::Initialize(storageFolder);
+ 	HardenProcess();
 diff --git a/TranslucentTB/mainappwindow.cpp b/TranslucentTB/mainappwindow.cpp
-index 8a7132e..46a288d 100644
+index 02fc146..f830613 100644
 --- a/TranslucentTB/mainappwindow.cpp
 +++ b/TranslucentTB/mainappwindow.cpp
-@@ -317,7 +317,13 @@ MainAppWindow::MainAppWindow(Application &app, bool hideIconOverride, bool hasPa
+@@ -324,10 +324,17 @@ MainAppWindow::MainAppWindow(Application &app, bool hideIconOverride, bool hasPa
  	MessageWindow(TRAY_WINDOW, APP_NAME, hInstance, WS_POPUP, WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP),
  	TrayContextMenu(TRAY_GUID, MAKEINTRESOURCE(IDI_TRAYWHITEICON), MAKEINTRESOURCE(IDI_TRAYBLACKICON), loader, hasPackageIdentity),
  	m_App(app),
@@ -415,7 +1152,19 @@ index 8a7132e..46a288d 100644
 +	),
  	m_NewInstanceMessage(Window::RegisterMessage(WM_TTBNEWINSTANCESTARTED))
  {
+ 	// Register global hotkey for resetting dynamic state
++#ifndef LUME_TASKBAR_CORE
+ 	const BOOL hotkeyRegistered = RegisterHotKey(
+ 		handle(),
+ 		RESET_STATE_GLOBAL_HOTKEY_ID,
+@@ -339,6 +346,7 @@ MainAppWindow::MainAppWindow(Application &app, bool hideIconOverride, bool hasPa
+ 		LastErrorHandle(spdlog::level::warn, L"Unable to register global hotkey for dynamic state reset");
+ 	}
+ 
++	#endif
  	RegisterMenuHandlers();
+ 
+ 	ConfigurationChanged();
 diff --git a/TranslucentTB/managers/configmanager.cpp b/TranslucentTB/managers/configmanager.cpp
 index 65c1952..4695a8f 100644
 --- a/TranslucentTB/managers/configmanager.cpp
@@ -451,30 +1200,127 @@ index 65c1952..4695a8f 100644
  
  void ConfigManager::Reload()
 diff --git a/TranslucentTB/taskbar/taskbarattributeworker.cpp b/TranslucentTB/taskbar/taskbarattributeworker.cpp
-index 9937b9f..8e52255 100644
+index d65f2be..d17241c 100644
 --- a/TranslucentTB/taskbar/taskbarattributeworker.cpp
 +++ b/TranslucentTB/taskbar/taskbarattributeworker.cpp
-@@ -1524,9 +1524,14 @@ void TaskbarAttributeWorker::ResetState(bool manual)
+@@ -1,4 +1,5 @@
+ #include "taskbarattributeworker.hpp"
++#include "lumestatus.hpp"
+ #include <functional>
+ #include <member_thunk/member_thunk.hpp>
+ #include <set>
+@@ -320,6 +321,17 @@ LRESULT TaskbarAttributeWorker::OnRequestAttributeRefresh(LPARAM lParam)
+ 
+ LRESULT TaskbarAttributeWorker::MessageHandler(UINT uMsg, WPARAM wParam, LPARAM lParam)
+ {
++#ifdef LUME_TASKBAR_CORE
++    if (uMsg == WM_TIMER && wParam == 0x4c55) {
++        if (!m_ResettingState && !m_disableAttributeRefreshReply) {
++            DWORD explorer = 0;
++            if (const auto taskbar = FindWindowW(L"Shell_TrayWnd", nullptr)) GetWindowThreadProcessId(taskbar, &explorer);
++            if (explorer && (explorer != m_LastExplorerPid || m_TaskbarType == TaskbarType::Unknown || m_Taskbars.empty())) ResetState();
++            PublishLumeDiagnostics();
++        }
++        return 0;
++    }
++#endif
+ 	if (uMsg == WM_SETTINGCHANGE)
+ 	{
+ 		if (InSendMessage())
+@@ -1289,6 +1301,10 @@ TaskbarAttributeWorker::TaskbarAttributeWorker(ConfigManager &cfgManager, HINSTA
+ 
+ 	// we don't want to consider the first state reset as an Explorer restart.
+ 	ResetState(true);
++#ifdef LUME_TASKBAR_CORE
++    SetTimer(handle(), 0x4c55, 1000, nullptr);
++    PublishLumeDiagnostics();
++#endif
+ }
+ 
+ void TaskbarAttributeWorker::DumpState()
+@@ -1464,6 +1480,7 @@ void TaskbarAttributeWorker::ResetState(bool manual)
+ 					const HRESULT hr = m_InjectExplorerTAP(main_taskbar, IID_PPV_ARGS(m_TaskbarService.put()));
+ 					if (hr == HRESULT_FROM_WIN32(ERROR_PRODUCT_VERSION))
+ 					{
++						lume::Failure("service-version", hr);
+ 						Localization::ShowLocalizedMessageBox(IDS_RESTART_REQUIRED, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND, hinstance()).join();
+ 						ExitProcess(1);
+ 					}
+@@ -1574,10 +1591,60 @@ void TaskbarAttributeWorker::ResetState(bool manual)
  	}
  }
  
 -TaskbarAttributeWorker::~TaskbarAttributeWorker() noexcept(false)
 +void TaskbarAttributeWorker::RestoreTaskbarBeforeShutdown()
  {
++#ifdef LUME_TASKBAR_CORE
++	KillTimer(handle(), 0x4c55);
++	lume::Report("stopping", S_OK, false, "inactive");
++#endif
  	m_disableAttributeRefreshReply = true;
+ 	UnregisterTaskViewCallbacks();
  	UnregisterSearchCallbacks();
  	ReturnToStock();
  }
 +
-+TaskbarAttributeWorker::~TaskbarAttributeWorker() noexcept(false)
++TaskbarAttributeWorker::~TaskbarAttributeWorker() noexcept(false) { RestoreTaskbarBeforeShutdown(); }
++
++void TaskbarAttributeWorker::PublishLumeDiagnostics()
 +{
-+	RestoreTaskbarBeforeShutdown();
++#ifdef LUME_TASKBAR_CORE
++    if (m_ResettingState || m_disableAttributeRefreshReply) return;
++    DWORD registered = static_cast<DWORD>(m_Taskbars.size()), backgrounds = 0, applied = 0;
++    HRESULT result = S_OK;
++    const char* type = m_TaskbarType == TaskbarType::XAML ? "xaml" : m_TaskbarType == TaskbarType::Mixed ? "mixed" : m_TaskbarType == TaskbarType::Classic ? "classic" : "unknown";
++    // COM may pump the window queue. Work with copied handles so callbacks
++    // cannot invalidate a live map iterator during the round trip.
++    std::vector<HWND> windows;
++    for (const auto& [monitor, info] : m_Taskbars) windows.push_back(info.Taskbar.TaskbarWindow);
++    const DWORD explorerBefore = m_LastExplorerPid;
++    auto service = m_TaskbarService;
++    for (const auto hwnd : windows) {
++        if (service) {
++            BOOL matched=FALSE, initialized=FALSE, transparent=FALSE;
++            const auto hr = service->QueryTaskbarAppearance(hwnd, &matched, &initialized, &transparent);
++            if (FAILED(hr)) { result = hr; break; }
++            if (matched && initialized) ++backgrounds;
++            if (matched && initialized && transparent) ++applied;
++        } else {
++            using ReadComposition = BOOL(WINAPI*)(HWND, WINDOWCOMPOSITIONATTRIBDATA*);
++            const auto read = reinterpret_cast<ReadComposition>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetWindowCompositionAttribute"));
++            ACCENT_POLICY policy{};
++            WINDOWCOMPOSITIONATTRIBDATA data{WCA_ACCENT_POLICY, &policy, sizeof(policy)};
++            if (read && read(hwnd, &data)) {
++                ++backgrounds;
++                if (policy.AccentState == ACCENT_ENABLE_TRANSPARENTGRADIENT && ((policy.GradientColor >> 24) & 0xff) == 0) ++applied;
++            }
++        }
++    }
++    if (m_ResettingState || explorerBefore != m_LastExplorerPid || service != m_TaskbarService || windows.size() != m_Taskbars.size()) return;
++    for (const auto hwnd : windows) {
++        bool stillKnown = false;
++        for (const auto& [monitor, info] : m_Taskbars)
++            if (info.Taskbar.TaskbarWindow == hwnd) { stillKnown = true; break; }
++        if (!stillKnown) return;
++    }
++    const bool complete = SUCCEEDED(result) && registered > 0 && backgrounds == registered && applied == registered;
++    lume::Report(FAILED(result) ? "effect-query" : complete ? "effect-applied" : "background-pending", result, true,
++        FAILED(result) ? "failed" : complete ? "applied" : "pending", type, registered, backgrounds, applied);
++#endif
 +}
 diff --git a/TranslucentTB/taskbar/taskbarattributeworker.hpp b/TranslucentTB/taskbar/taskbarattributeworker.hpp
-index 2a0e80d..2f418a5 100644
+index cd1bc57..9240ae8 100644
 --- a/TranslucentTB/taskbar/taskbarattributeworker.hpp
 +++ b/TranslucentTB/taskbar/taskbarattributeworker.hpp
-@@ -283,6 +283,7 @@ public:
+@@ -42,6 +42,7 @@ enum class TaskbarType {
+ class TaskbarAttributeWorker final : public MessageWindow {
+ private:
+ 	class AttributeRefresher;
++	void PublishLumeDiagnostics();
+ 	friend AttributeRefresher;
+ 
+ 	struct TaskbarInfo {
+@@ -287,6 +288,7 @@ public:
  
  	void DumpState();
  	void ResetState(bool manual = false);

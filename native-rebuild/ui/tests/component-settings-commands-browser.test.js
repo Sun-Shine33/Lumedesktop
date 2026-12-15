@@ -40,6 +40,81 @@ test('real component controls route selections and number commits through the co
   } finally {await fixture.context.close();await harness.close();}
 });
 
+test('weather cascades province, city, and district, then restores saved and legacy locations',{
+  skip:process.env.LUME_UI_BROWSER_TESTS!=='1',timeout:30000,
+},async()=>{
+  const output=fileURLToPath(new URL('../../../build-artifacts/weather-city-search/browser/',import.meta.url));
+  const harness=await createBrowserHarness(output);
+  const fixture=await createFixturePage(harness,{width:800,height:600});
+  const {page}=fixture;
+  let directoryRequests=0;
+  page.on('request',req=>{
+    if(new URL(req.url()).pathname.endsWith('/assets/weather/locations.json'))++directoryRequests;
+  });
+  try {
+    await page.evaluate(()=>{componentFixture.prepare('weather');componentFixture.navigate('weather');});
+    assert.equal(directoryRequests,0);
+    const chooseLocation=async(id,value)=>{
+      const trigger=page.locator(`#${id}`).locator('xpath=following-sibling::button[@data-settings-choice-trigger]');
+      const popup=page.locator(`#${await trigger.getAttribute('aria-controls')}`);
+      await trigger.click();
+      await popup.locator(`[data-settings-choice-value="${value}"]`).click();
+    };
+    const applyDistrict=async(province,city,locationId,locationName)=>{
+      await chooseLocation('weather-province',province);
+      await page.waitForFunction(name=>[...document.querySelector('#weather-prefecture')?.options||[]]
+        .some(option=>option.value===name),city);
+      await chooseLocation('weather-prefecture',city);
+      await page.waitForFunction(id=>[...document.querySelector('#weather-district')?.options||[]]
+        .some(option=>option.value===id),locationId);
+      await chooseLocation('weather-district',locationId);
+      assert.equal(await page.evaluate(()=>componentFixture.commands.at(-1)),`v1|weather|city|${locationId}`);
+      await page.evaluate(id=>{
+        const current=componentFixture.received.findLast(message=>message.type==='weather-state');
+        componentFixture.receive({...current,city:id,result:'applied',saved:true});
+      },locationId);
+      await page.waitForFunction(name=>document.querySelector('#weather-city span')?.textContent.includes(name),locationName);
+      assert.equal(await page.locator('#weather-province').inputValue(),province);
+      assert.equal(await page.locator('#weather-prefecture').inputValue(),city);
+      assert.equal(await page.locator('#weather-district').inputValue(),locationId);
+    };
+    await chooseLocation('weather-location-mode','manual');
+    await page.locator('#weather-province').waitFor({state:'attached'});
+    await page.waitForFunction(()=>document.querySelector('#weather-province')?.options.length>1);
+    assert.equal(directoryRequests,1);
+    await chooseLocation('weather-province','广东');
+    await page.waitForFunction(()=>[...document.querySelector('#weather-prefecture')?.options||[]].some(option=>option.value==='广州市'));
+    await chooseLocation('weather-prefecture','广州市');
+    await page.waitForFunction(()=>[...document.querySelector('#weather-district')?.options||[]].some(option=>option.value==='geo-6571345'));
+    await chooseLocation('weather-district','geo-6571345');
+    assert.equal(await page.evaluate(()=>componentFixture.commands.at(-1)),'v1|weather|city|geo-6571345');
+    await page.evaluate(()=>{
+      const current=componentFixture.received.findLast(message=>message.type==='weather-state');
+      componentFixture.receive({...current,city:'geo-6571345',result:'applied',saved:true});
+    });
+    await page.waitForFunction(()=>document.querySelector('#weather-city span')?.textContent.includes('荔湾区'));
+    assert.equal(await page.locator('#weather-province').inputValue(),'广东');
+    assert.equal(await page.locator('#weather-prefecture').inputValue(),'广州市');
+    assert.equal(await page.locator('#weather-district').inputValue(),'geo-6571345');
+    await page.evaluate(()=>{componentFixture.navigate('clock');componentFixture.navigate('weather');});
+    await page.waitForFunction(()=>document.querySelector('#weather-city span')?.textContent.includes('荔湾区'));
+    assert.equal(directoryRequests,1);
+    await page.evaluate(()=>{
+      const current=componentFixture.received.findLast(message=>message.type==='weather-state');
+      componentFixture.receive({...current,city:'shanghai',result:'snapshot',saved:false});
+    });
+    await page.waitForFunction(()=>document.querySelector('#weather-province')?.value==='上海');
+    assert.equal(await page.locator('#weather-prefecture').inputValue(),'上海');
+    assert.equal(await page.locator('#weather-district').inputValue(),'geo-1796236');
+    await applyDistrict('台湾','台北市','geo-1668338','台北市');
+    await applyDistrict('台湾','台北市','geo-1668646','大安区');
+    await applyDistrict('香港','香港','geo-1818224','元朗区');
+    await applyDistrict('澳门','澳门','geo-11875154','花地玛堂区');
+    assert.deepEqual(fixture.report.errors,[]);
+    assert.deepEqual(fixture.report.consoleErrors,[]);
+  } finally {await fixture.context.close();await harness.close();}
+});
+
 test('calendar Style 4 routes all materials and restores its own defaults after native acknowledgement',{
   skip:process.env.LUME_UI_BROWSER_TESTS!=='1',timeout:30000,
 },async()=>{

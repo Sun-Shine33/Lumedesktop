@@ -100,6 +100,7 @@ int RunControlledPlayer(const std::vector<std::string>& arguments) {
     if (pipeName.empty() || !IsWindow(parent)) return 2;
     bool hostVisibleBeforeFrame=IsWindowVisible(parent)!=FALSE;
     bool firstFrameReported=false;
+    bool hostVisibleAtPlaybackProgress=false;
     if (const auto* output = std::getenv("LUME_TEST_MPV_ARGUMENTS"); output && *output)
         std::ofstream(std::filesystem::u8path(output)) << Json(arguments).dump();
     const auto child = CreateWindowExW(0, L"STATIC", L"Controlled mpv",
@@ -237,7 +238,11 @@ int RunControlledPlayer(const std::vector<std::string>& arguments) {
                         response["error"] = "controlled pause read failure";
                     } else response["data"] = pause;
                 }
-                else if (property == "time-pos") response["data"] = timelineSeconds;
+                else if (property == "time-pos") {
+                    response["data"] = timelineSeconds;
+                    if (timelineSeconds >= 0.12)
+                        hostVisibleAtPlaybackProgress |= IsWindowVisible(parent) != FALSE;
+                }
                 else if (property == "vf") response["data"] = filters;
                 else if (properties.contains(property)) response["data"] = properties[property];
                 else if (property == "video-frame-info") {
@@ -278,7 +283,9 @@ int RunControlledPlayer(const std::vector<std::string>& arguments) {
                     std::ofstream output(std::filesystem::path(statePath + L".tmp"));
                     output << Json{{"media", media}, {"running", !quit}, {"vf", filters},
                                    {"properties", properties}, {"pause", pause},
-                                   {"hostVisibleBeforeFrame",hostVisibleBeforeFrame}}.dump();
+                                   {"time-pos", timelineSeconds},
+                                   {"hostVisibleBeforeFrame",hostVisibleBeforeFrame},
+                                   {"hostVisibleAtPlaybackProgress",hostVisibleAtPlaybackProgress}}.dump();
                 }
                 MoveFileExW((statePath + L".tmp").c_str(), statePath.c_str(), MOVEFILE_REPLACE_EXISTING);
                 std::ofstream runtime(file.parent_path() / "runtime-state.json.tmp");
@@ -644,6 +651,9 @@ void TestStartupPresentationGate() {
         Expect(state.is_object()&&state.contains("hostVisibleBeforeFrame")&&
                !state["hostVisibleBeforeFrame"].get<bool>(),
                "wallpaper host stays hidden until the first decoded frame is ready");
+        Expect(state.is_object()&&state.contains("hostVisibleAtPlaybackProgress")&&
+               !state["hostVisibleAtPlaybackProgress"].get<bool>(),
+               "video host stays hidden until playback has advanced");
         const auto host=GetWindow(window.handle,GW_CHILD);
         Expect(host&&IsWindowVisible(host),"ready wallpaper is visible after startup");
         controller.Stop(display);
@@ -656,6 +666,23 @@ void TestStartupPresentationGate() {
     Expect(failed.is_object()&&failed.contains("hostVisibleBeforeFrame")&&
            !failed["hostVisibleBeforeFrame"].get<bool>(),"failed startup never exposes a blank wallpaper host");
     Expect(!GetWindow(window.handle,GW_CHILD),"failed startup cleans its hidden host");
+
+    const auto stalled=files.root/L"stalled.mp4";
+    std::ofstream(stalled)<<"stalled playback fixture";
+    std::ofstream(std::filesystem::path(stalled.wstring()+L".control.json"))
+        <<Json{{"frozen",true}}.dump();
+    Expect(!controller.Start(display,stalled.u8string()),
+           "video with a decoded frame but a stalled timeline is rejected");
+    if(controller.LastError()!="MPV_FIRST_PRESENTATION_STALLED")
+        std::cerr<<"stalled first presentation error: "<<controller.LastError()<<'\n';
+    Expect(controller.LastError()=="MPV_FIRST_PRESENTATION_STALLED",
+           "stalled first presentation has a distinct failure");
+    const auto stalledState=PlayerState(stalled);
+    Expect(stalledState.is_object()&&stalledState.contains("hostVisibleBeforeFrame")&&
+           !stalledState["hostVisibleBeforeFrame"].get<bool>(),
+           "stalled first presentation never exposes the wallpaper host");
+    Expect(!GetWindow(window.handle,GW_CHILD),
+           "stalled first presentation cleans its hidden host");
 }
 
 void TestFailuresAndRecovery() {

@@ -25,7 +25,7 @@ test('Dock layout controls work through the real page and native protocol',{
             removeEventListener:(_,listener)=>listeners.delete(listener),postMessage(command){
               window.dockFixture.commands.push(command);
               if(command==='v1|ready')queueMicrotask(()=>{
-                emit({version:1,type:'app-settings-state',revision:1,language,balancedMode:true,autostart:false,
+                emit({version:1,type:'app-settings-state',revision:1,language,performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},autostart:false,
                   busy:false,error:'',update:{status:'idle',version:'',progress:0}});
                 emit({...state});emit({version:1,type:'navigate',page:'dock'});
               });

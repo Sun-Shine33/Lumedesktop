@@ -439,6 +439,8 @@ add_test(NAME lume-organizer-selection-dismiss-test COMMAND lume-organizer-sessi
 set_tests_properties(lume-organizer-selection-dismiss-test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 add_test(NAME lume-organizer-delete-confirmation-test COMMAND lume-organizer-session-test --delete-confirmation)
 set_tests_properties(lume-organizer-delete-confirmation-test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
+add_test(NAME lume-organizer-shell-context-menu-test COMMAND lume-organizer-session-test --shell-context-menu)
+set_tests_properties(lume-organizer-shell-context-menu-test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 add_test(NAME lume-organizer-large-collection-test COMMAND lume-organizer-session-test --large-collection)
 set_tests_properties(lume-organizer-large-collection-test PROPERTIES TIMEOUT 30 RUN_SERIAL TRUE)
 add_executable(lume-organizer-collapse-test organizer_collapse_test.cpp)
@@ -1384,6 +1386,12 @@ endif()
 lume_enable_native_warnings(lume-widget-canvas-test)
 add_test(NAME lume-widget-canvas-test COMMAND lume-widget-canvas-test)
 
+add_executable(lume-acrylic-background-test acrylic_background_test.cpp)
+target_compile_definitions(lume-acrylic-background-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(lume-acrylic-background-test PRIVATE lume-widget-ui ole32 user32)
+lume_enable_native_warnings(lume-acrylic-background-test)
+add_test(NAME lume-acrylic-background-test COMMAND lume-acrylic-background-test)
+
 add_executable(lume-native-widget-window-test native_widget_window_test.cpp)
 add_executable(lume-widget-display-restore-test widget_display_restore_test.cpp)
 target_compile_definitions(lume-widget-display-restore-test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00)
@@ -1480,10 +1488,13 @@ set_tests_properties(lume-desktop-almanac-test PROPERTIES TIMEOUT 50 RUN_SERIAL 
 # against the signed-in accounts, written redacted to a JSON lines file.
 add_executable(lume-music-diag-probe ${CMAKE_CURRENT_SOURCE_DIR}/../tools/music_diag_probe.cpp)
 
-# Explicit local probe through the production bundled-runtime selection and login entry.
-add_executable(lume-music-runtime-package-probe EXCLUDE_FROM_ALL ${CMAKE_CURRENT_SOURCE_DIR}/../tools/music_runtime_package_probe.cpp)
+# Explicit local probe for bundled-runtime selection, offline repair, and login entry.
+add_executable(lume-music-runtime-package-probe EXCLUDE_FROM_ALL
+  ${CMAKE_CURRENT_SOURCE_DIR}/../tools/music_runtime_package_probe.cpp
+  ${PROJECT_SOURCE_DIR}/platform/windows/folia_runtime_download.cpp)
 target_link_libraries(lume-music-runtime-package-probe PRIVATE lume-music-accounts)
-target_compile_definitions(lume-music-runtime-package-probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(lume-music-runtime-package-probe PRIVATE
+  UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0A00 WINVER=0x0A00 LUME_FOLIA_DOWNLOAD_TESTING)
 if(MSVC)
   target_compile_options(lume-music-runtime-package-probe PRIVATE /utf-8)
 endif()

@@ -84,6 +84,178 @@ std::wstring QuoteArgument(std::wstring_view value) {
     result.append(slashes*2,L'\\');result.push_back(L'"');
     return result;
 }
+class ShellContextMenuHost {
+public:
+    ~ShellContextMenuHost(){Stop();}
+    void Warm() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(stopping_||Running()||warm_.joinable())return;
+        try {
+            warm_=std::thread([this]{
+                std::lock_guard<std::mutex> workerLock(mutex_);
+                if(!stopping_)Start();
+            });
+        } catch(...) {}
+    }
+    bool Submit(HWND owner,POINT point,const std::vector<std::wstring>& paths,
+                DockShellMenuOptions dock={},HWND dockReply=nullptr,UINT_PTR token=0) {
+        using namespace organizer_icon_ipc;
+        std::thread starter;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if(warm_.joinable())starter=std::move(warm_);
+        }
+        if(starter.joinable())starter.join();
+        std::lock_guard<std::mutex> lock(mutex_);
+        if(stopping_||!IsWindow(owner)||paths.empty()||
+           paths.size()>organizer_icon_ipc::MaxShellContextPaths||!Start())return false;
+        if(WaitForSingleObject(reply_.value,0)!=WAIT_OBJECT_0)return false;
+        if(dockWait_.joinable())dockWait_.join();
+        std::size_t length=0;
+        for(const auto& path:paths) {
+            if(path.empty()||path.size()>=organizer_icon_ipc::MaxPath||
+               path.find(L'\0')!=std::wstring::npos||
+               length+path.size()+1>organizer_icon_ipc::MaxPath)return false;
+            std::copy(path.begin(),path.end(),message_->menuPaths+length);
+            length+=path.size();message_->menuPaths[length++]=L'\0';
+        }
+        if(!AllowSetForegroundWindow(processId_))return false;
+        message_->operation=dockReply?Operation::DockContextMenu:Operation::ShellContextMenu;
+        message_->menuOwner=reinterpret_cast<std::uintptr_t>(owner);
+        message_->menuX=point.x;message_->menuY=point.y;
+        message_->menuPathCount=static_cast<std::uint32_t>(paths.size());
+        message_->menuPathLength=static_cast<std::uint32_t>(length);
+        message_->result=Result::Pending;
+        if(dockReply){
+            message_->dockActions=dock.actions;
+            message_->dockMaterial=static_cast<std::uint32_t>(dock.material);
+            message_->dockEnglish=dock.english;
+            InterlockedExchange(&message_->dockPhase,DockPreparing);
+        }
+        ResetEvent(reply_.value);
+        if(!SetEvent(request_.value)){
+            SetEvent(reply_.value);
+            return false;
+        }
+        if(dockReply){
+            try {
+                dockWait_=std::thread([this,dockReply,token]{
+                    const HANDLE waits[]{reply_.value,process_.value};
+                    auto status=WaitForMultipleObjects(2,waits,FALSE,2500);
+                    if(status==WAIT_TIMEOUT&&
+                       InterlockedCompareExchange(&message_->dockPhase,DockCanceled,DockPreparing)!=DockPreparing)
+                        status=WaitForMultipleObjects(2,waits,FALSE,INFINITE);
+                    auto action=DockShellMenuAction::Unavailable;
+                    if(status==WAIT_OBJECT_0&&message_->result==Result::Ready)
+                        action=static_cast<DockShellMenuAction>(message_->dockSelected);
+                    PostMessageW(dockReply,DockShellMenuResultMessage,token,static_cast<LPARAM>(action));
+                });
+            } catch(...) {
+                StopLocked();
+                return false;
+            }
+        }
+        return true;
+    }
+    void Stop() {
+        std::thread starter;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_=true;
+            if(warm_.joinable())starter=std::move(warm_);
+        }
+        if(starter.joinable())starter.join();
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            StopLocked();
+            stopping_=false;
+        }
+    }
+private:
+    bool Running()const {
+        return process_.value&&WaitForSingleObject(process_.value,0)==WAIT_TIMEOUT;
+    }
+    bool Start() {
+        if(Running())return true;
+        StopLocked();
+        const auto host=DefaultHost();
+        if(host.empty()||GetFileAttributesW(host.c_str())==INVALID_FILE_ATTRIBUTES)return false;
+        SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};
+        mapping_.Reset(CreateFileMappingW(INVALID_HANDLE_VALUE,&security,PAGE_READWRITE,0,
+            sizeof(organizer_icon_ipc::Message),nullptr));
+        request_.Reset(CreateEventW(&security,FALSE,FALSE,nullptr));
+        reply_.Reset(CreateEventW(&security,TRUE,TRUE,nullptr));
+        quit_.Reset(CreateEventW(&security,TRUE,FALSE,nullptr));
+        job_.Reset(CreateJobObjectW(nullptr,nullptr));
+        if(!mapping_.value||!request_.value||!reply_.value||!quit_.value||!job_.value){
+            StopLocked();return false;
+        }
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if(!SetInformationJobObject(job_.value,JobObjectExtendedLimitInformation,&limits,sizeof(limits))){
+            StopLocked();return false;
+        }
+        message_=static_cast<organizer_icon_ipc::Message*>(
+            MapViewOfFile(mapping_.value,FILE_MAP_ALL_ACCESS,0,0,sizeof(organizer_icon_ipc::Message)));
+        if(!message_){StopLocked();return false;}
+        *message_=organizer_icon_ipc::Message{};
+        const HANDLE inherited[]{mapping_.value,request_.value,reply_.value,quit_.value};
+        SIZE_T bytes=0;
+        InitializeProcThreadAttributeList(nullptr,2,0,&bytes);
+        if(!bytes){StopLocked();return false;}
+        std::vector<unsigned char> storage(bytes);
+        auto* attributes=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        if(!InitializeProcThreadAttributeList(attributes,2,0,&bytes)){
+            StopLocked();return false;
+        }
+        const bool prepared=
+            UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                const_cast<HANDLE*>(inherited),sizeof(inherited),nullptr,nullptr)&&
+            UpdateProcThreadAttribute(attributes,0,PROC_THREAD_ATTRIBUTE_JOB_LIST,&job_.value,
+                sizeof(HANDLE),nullptr,nullptr);
+        if(!prepared){DeleteProcThreadAttributeList(attributes);StopLocked();return false;}
+        STARTUPINFOEXW startup{};startup.StartupInfo.cb=sizeof(startup);
+        startup.StartupInfo.dwFlags=STARTF_USESHOWWINDOW;startup.StartupInfo.wShowWindow=SW_HIDE;
+        startup.lpAttributeList=attributes;
+        std::wstring command=QuoteArgument(host)+L" --context-menu-server";
+        for(const auto handle:inherited)command+=L" "+std::to_wstring(reinterpret_cast<std::uintptr_t>(handle));
+        PROCESS_INFORMATION created{};
+        const bool started=CreateProcessW(host.c_str(),command.data(),nullptr,nullptr,TRUE,
+            CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,
+            &startup.StartupInfo,&created)!=FALSE;
+        DeleteProcThreadAttributeList(attributes);
+        if(!started){StopLocked();return false;}
+        process_.Reset(created.hProcess);processId_=created.dwProcessId;
+        Handle thread;thread.Reset(created.hThread);
+        if(ResumeThread(thread.value)==static_cast<DWORD>(-1)){
+            StopLocked();return false;
+        }
+        return WaitForSingleObject(process_.value,0)==WAIT_TIMEOUT;
+    }
+    void StopLocked() {
+        if(process_.value) {
+            if(quit_.value)SetEvent(quit_.value);
+            if(WaitForSingleObject(process_.value,100)!=WAIT_OBJECT_0) {
+                if(job_.value)TerminateJobObject(job_.value,1);
+                else TerminateProcess(process_.value,1);
+                WaitForSingleObject(process_.value,1000);
+            }
+        }
+        if(dockWait_.joinable())dockWait_.join();
+        process_.Reset();job_.Reset();processId_=0;
+        if(message_){UnmapViewOfFile(message_);message_=nullptr;}
+        mapping_.Reset();request_.Reset();reply_.Reset();quit_.Reset();
+    }
+    std::mutex mutex_;
+    std::thread warm_,dockWait_;
+    bool stopping_=false;
+    Handle mapping_,request_,reply_,quit_,job_,process_;
+    organizer_icon_ipc::Message* message_=nullptr;
+    DWORD processId_=0;
+};
+ShellContextMenuHost shellContextMenuHost;
+// Organizer can stop its helper while Dock is still running.
+ShellContextMenuHost dockShellContextMenuHost;
 }
 bool OpenOrganizerTarget(const std::wstring& target) {
     if(target.empty()||target.size()>=organizer_icon_ipc::MaxPath)return false;
@@ -109,6 +281,57 @@ bool OpenOrganizerTarget(const std::wstring& target) {
     }
     CloseHandle(process.hThread);CloseHandle(process.hProcess);
     return true;
+}
+
+void WarmOrganizerShellContextMenuHost(){shellContextMenuHost.Warm();}
+void StopOrganizerShellContextMenuHost(){shellContextMenuHost.Stop();}
+
+namespace {
+bool ShowOrganizerShellContextMenuOneShot(HWND owner,POINT screenPoint,
+                                           const std::vector<std::wstring>& paths) {
+    if(!IsWindow(owner)||paths.empty()||paths.size()>organizer_icon_ipc::MaxShellContextPaths)return false;
+    const auto host=DefaultHost();
+    if(host.empty()||GetFileAttributesW(host.c_str())==INVALID_FILE_ATTRIBUTES)return false;
+    std::wstring command=QuoteArgument(host)+L" --context-menu "+
+        std::to_wstring(reinterpret_cast<std::uintptr_t>(owner))+L" "+
+        std::to_wstring(screenPoint.x)+L" "+std::to_wstring(screenPoint.y);
+    for(const auto& path:paths){
+        if(path.empty()||path.size()>=organizer_icon_ipc::MaxPath||path.find(L'\0')!=std::wstring::npos)return false;
+        command.push_back(L' ');command+=QuoteArgument(path);
+        if(command.size()>=32760)return false;
+    }
+    STARTUPINFOW startup{};startup.cb=sizeof(startup);
+    startup.dwFlags=STARTF_USESHOWWINDOW;startup.wShowWindow=SW_HIDE;
+    PROCESS_INFORMATION process{};
+    if(!CreateProcessW(host.c_str(),command.data(),nullptr,nullptr,FALSE,
+        CREATE_NO_WINDOW|CREATE_SUSPENDED,nullptr,nullptr,&startup,&process)){
+        diag::Log("organizer","Shell context-menu host failed to start, error "+std::to_string(GetLastError()));
+        return false;
+    }
+    if(!AllowSetForegroundWindow(process.dwProcessId)){
+        diag::Log("organizer","Shell context-menu foreground grant failed, error "+std::to_string(GetLastError()));
+        TerminateProcess(process.hProcess,1);
+        CloseHandle(process.hThread);CloseHandle(process.hProcess);return false;
+    }
+    if(ResumeThread(process.hThread)==static_cast<DWORD>(-1)){
+        TerminateProcess(process.hProcess,1);
+        CloseHandle(process.hThread);CloseHandle(process.hProcess);return false;
+    }
+    CloseHandle(process.hThread);CloseHandle(process.hProcess);
+    return true;
+}
+}
+
+bool ShowOrganizerShellContextMenu(HWND owner,POINT screenPoint,const std::vector<std::wstring>& paths) {
+    if(!IsWindow(owner)||paths.empty()||paths.size()>organizer_icon_ipc::MaxShellContextPaths)return false;
+    if(shellContextMenuHost.Submit(owner,screenPoint,paths))return true;
+    return ShowOrganizerShellContextMenuOneShot(owner,screenPoint,paths);
+}
+
+bool ShowDockShellContextMenu(HWND owner,POINT screenPoint,const std::wstring& path,
+                             DockShellMenuOptions options,HWND reply,UINT_PTR token) {
+    if(!IsWindow(reply)||!token||!ValidDockShellMenuOptions(options))return false;
+    return dockShellContextMenuHost.Submit(owner,screenPoint,{path},options,reply,token);
 }
 
 struct OrganizerIconExtractor::Impl {

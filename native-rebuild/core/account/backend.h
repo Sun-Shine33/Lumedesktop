@@ -40,13 +40,14 @@ private:
     Json SendJson(HttpRequest, const Cancellation&, const Cancellation* accountCancellation = nullptr);
     void Discover(const Cancellation&);
     Profile Exchange(std::string body, const Grant*, const Credentials*, const Cancellation&);
-    void EnsureAccess(const Cancellation&);
-    Record GetAccount(std::string_view access, std::string_view subject, const Cancellation&);
+    // True when refresh already revalidated the device for this operation.
+    bool EnsureAccess(const Cancellation&);
+    Record GetAccount(std::string_view access, std::string subject, const Cancellation&);
     void Device(std::string_view access, bool registration, const Cancellation&);
     Profile PublicProfile(Record, std::string_view access, const Cancellation&);
     void UpdateColumn(const Record&, const char* column, const std::string& value, const Cancellation&);
     void Save(const Credentials&, const Cancellation&);
-    void FailureCleanup(Error);
+    void FailureCleanup(Error, bool refreshGrant = false);
     void Reset();
     std::shared_ptr<ITransport> http_;
     std::shared_ptr<ICredentials> store_;
@@ -58,6 +59,7 @@ private:
     std::int64_t Now() const { return clock_() + skew_; }
     bool discovered_ = false;
     bool exchanging_ = false;
+    bool revalidateAccess_ = false;
     std::string access_;
     std::int64_t expires_ = 0;
     std::optional<Credentials> credentials_;

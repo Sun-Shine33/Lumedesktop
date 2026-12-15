@@ -54,6 +54,9 @@
 }
 .application-settings__path-button:hover { border-color: var(--beauty-accent); }
 .application-settings__path-button[aria-disabled="true"] { opacity: .45; cursor: default; }
+.application-settings__directory-note { overflow-wrap: anywhere; }
+.application-settings__directory-note [data-directory-notice] { max-height: 8em; overflow: auto; user-select: text; }
+.application-settings__field [data-directory-error] { padding: 0; line-height: 1.5; }
 .application-settings input[type="checkbox"] {
   width: 34px;
   height: 20px;

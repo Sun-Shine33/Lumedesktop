@@ -2,6 +2,7 @@
 // HWNDs are created: no WebView, user files, network or system consent.
 #include "apps/shell/notes_session.h"
 #include "platform/windows/notes/notes_page_window.h"
+#include "platform/windows/widget_ui/LumeWidgetMenu.h"
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -119,9 +120,19 @@ int main() {
     Expect(!session.HandleMaterialSelection(wrong),"foreign material target rejected");
     wrong = selected; wrong.id = "n-missing";
     Expect(!session.HandleMaterialSelection(wrong),"deleted or unknown note is not recreated by replay");
+    Find("n-second")->options.menu(LumeWidgetMenu::AcrylicCommand);
+    Expect(requests == 2 && selected.acrylic && !selected.frosted && !read("n-second").acrylic,
+        "Acrylic menu requests the distinct material for the selected note");
+    Expect(session.HandleMaterialSelection(selected).has_value() && read("n-second").acrylic &&
+        !read("n-second").frosted && !read("n-first").acrylic &&
+        Find("n-second")->options.preferences.acrylic && files.values.at("notes.json").find("acrylic") != std::string::npos,
+        "Acrylic is persisted and applied only to the selected note");
     session.SetMaterialSelectionHandler({});
     Find("n-first")->options.menu(8);
-    Expect(!read("n-first").frosted && requests == 1,"no-host isolated session preserves local menu behavior");
+    Expect(!read("n-first").frosted && requests == 2,"no-host isolated session preserves local menu behavior");
+    Find("n-second")->options.menu(9);
+    Expect(read("n-second").frosted && !read("n-second").acrylic,
+        "switching to a glass material clears Acrylic");
     session.Shutdown();
     Expect(!session.HandleMaterialSelection(selected) && fixtureWindows.empty(),"closed session releases sources and rejects delayed choices");
     std::cout << "PASS notes material intent, exact target, latest preferences, save failure and source teardown\n";

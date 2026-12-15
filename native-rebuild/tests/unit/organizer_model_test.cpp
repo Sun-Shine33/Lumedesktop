@@ -302,10 +302,13 @@ int main(){
             "promoting default after host deletion preserves the module switch");
     }
     {
-        auto desktop=DesktopDefaults();desktop.newEntries.enabled=false;  // The desktop tabs alone, as before the switch.
-        Expect(desktop.collections.size()==2&&desktop.collections[0].title==u8"桌面"&&desktop.collections[1].title==u8"文件"&&
-            desktop.collections[0].parent.empty()&&desktop.collections[1].parent=="default"&&
-            desktop.collections[0].iconScale==70&&desktop.collections[1].iconScale==70,"one default window with Desktop and Files tabs uses 70 percent icons");
+        auto desktop=DesktopDefaults();desktop.newEntries.enabled=false;
+        Expect(desktop.collections.size()==3&&desktop.collections[0].title==u8"桌面"&&desktop.collections[1].title==u8"文件"&&
+            desktop.collections[2].title==NewEntriesTitle&&desktop.collections[0].parent.empty()&&
+            desktop.collections[1].parent=="default"&&desktop.collections[2].parent=="default"&&
+            desktop.collections[0].iconScale==70&&desktop.collections[1].iconScale==70&&desktop.collections[2].iconScale==70&&
+            desktop.newEntries.collection==NewEntriesDefaultCollectionId&&desktop.newEntries.defaultTabsMerged,
+            "Desktop, Files and New tabs share the default window at 70 percent icons");
         Expect(CreateCollection(desktop,id(900),u8"自定义")==Change::Changed&&desktop.collections.back().iconScale==70,"new manual collection also defaults to 70 percent");
         const auto filesId=desktop.collections[1].id;
         DesktopSnapshot source;source.complete=true;
@@ -333,8 +336,11 @@ int main(){
         Expect(Find(desktop,"default")->items.empty()&&Find(desktop,filesId)->items.size()==1&&Find(desktop,filesId)->items[0].path=="D:\\manual.txt",
             "manual files outside Desktop survive automatic cleanup");
         auto legacy=Defaults();legacy.collections[0].iconScale=81;legacy.collections[0].items={{id(909),"C:\\Desktop\\Folder","Folder",ItemKind::Folder}};legacy.newEntries.enabled=false;  // The desktop tabs alone, as before the switch.
-        Expect(EnsureDesktopCollections(legacy)&&legacy.collections.size()==2&&legacy.collections[0].iconScale==81&&
-            Host(legacy,legacy.collections[1].id)->id=="default","upgrade adds Files as a tab and preserves saved icon size");
+        Expect(EnsureDesktopCollections(legacy)&&legacy.collections.size()==3&&legacy.collections[0].iconScale==81&&
+            Host(legacy,legacy.collections[1].id)->id=="default"&&
+            Host(legacy,legacy.collections[2].id)->id=="default"&&legacy.collections[2].iconScale==81&&
+            legacy.newEntries.defaultTabsMerged,
+            "upgrade adds Files and New tabs while preserving saved icon size");
         DesktopSnapshot classify{{{{id(910),"C:\\Desktop\\Folder",{},ItemKind::Folder},false}},true};
         Expect(SyncDesktop(legacy,classify,key).changed&&legacy.collections[0].items.empty()&&legacy.collections[1].items[0].id==id(909),
             "existing desktop references move to correct category without duplicate or ID change");
@@ -417,26 +423,30 @@ int main(){
         Expect(!Valid(invalid,key),"only desktop collections may hold dismissals");
     }
     {
-        // New desktop entries get a collection of their own (State::newEntries).
-        const std::string inboxId="11111111-1111-4111-8111-111111111111",secondId="22222222-2222-4222-8222-222222222222";
+        // New desktop entries use the default New tab. A replacement is made
+        // only after that tab is renamed or deleted.
+        const std::string inboxId=NewEntriesDefaultCollectionId,secondId="22222222-2222-4222-8222-222222222222",
+            thirdId="33333333-3333-4333-8333-333333333333";
         auto fresh=DesktopDefaults();const auto filesId=fresh.collections[1].id;
         Expect(fresh.newEntries.enabled&&!fresh.newEntries.seeded,"collecting new entries is on by default and not yet started");
         DesktopSnapshot source;source.complete=true;
         source.entries={{{id(951),"C:\\Desktop\\app.lnk",{},ItemKind::Shortcut},true},{{id(952),"C:\\Desktop\\old.txt",{},ItemKind::File},false}};
         auto result=SyncDesktop(fresh,source,key,inboxId);
-        Expect(result.changed&&fresh.newEntries.seeded&&fresh.collections.size()==2&&Find(fresh,"default")->items.size()==1&&
-            Find(fresh,filesId)->items.size()==1,"the first scan is the starting point: what is there goes to the desktop tabs");
+        Expect(result.changed&&fresh.newEntries.seeded&&fresh.collections.size()==3&&Find(fresh,"default")->items.size()==1&&
+            Find(fresh,filesId)->items.size()==1&&Find(fresh,inboxId)->items.empty(),
+            "the first scan is the starting point: existing entries go to Desktop and Files");
         Expect(!SyncDesktop(fresh,source,key,inboxId).changed,"an unchanged desktop changes nothing");
         source.entries.push_back({{id(953),"C:\\Desktop\\new.txt",{},ItemKind::File},false});
         source.entries.push_back({{id(954),"C:\\Desktop\\New Folder",{},ItemKind::Folder},false});
         result=SyncDesktop(fresh,source,key,inboxId);
         const auto* inbox=Find(fresh,inboxId);
         Expect(result.changed&&!result.limited&&inbox&&inbox->title==NewEntriesTitle&&inbox->items.size()==2&&inbox->items[0].desktop&&
-            inbox->bounds&&inbox->bounds->width==NewCollectionDefaultWidth&&inbox->bounds->height==NewCollectionDefaultHeight&&
-            Find(fresh,filesId)->items.size()==1&&fresh.newEntries.collection==inboxId,"what appears later goes into a new collection at the manual default size");
+            inbox->parent=="default"&&!inbox->bounds&&Find(fresh,filesId)->items.size()==1&&fresh.newEntries.collection==inboxId,
+            "later entries go into the existing New tab inside the default window");
         std::string text;State reopened;
         Expect(Encode(fresh,text)&&Decode(text,reopened,key)&&reopened.newEntries.seeded&&reopened.newEntries.collection==inboxId&&
-            Valid(reopened,key),"the starting point and the collection survive a restart");
+            reopened.newEntries.defaultTabsMerged&&!reopened.newEntries.replacementCollection&&Valid(reopened,key),
+            "the starting point and default tabs survive a restart");
         source.entries.push_back({{id(955),"C:\\Desktop\\third.txt",{},ItemKind::File},false});
         result=SyncDesktop(fresh,source,key,secondId);
         Expect(result.changed&&!Find(fresh,secondId)&&Find(fresh,inboxId)->items.size()==3,"the same collection takes the next one; no second collection");
@@ -453,7 +463,7 @@ int main(){
         // Its file deleted from the desktop: the reference goes too.
         source.entries.pop_back();
         Expect(SyncDesktop(fresh,source,key,secondId).changed&&Find(fresh,inboxId)->items.empty(),"a deleted file leaves the collection");
-        // Closed: it opens again for the next new entry. Deleted: a new one is made.
+        // Closed: it opens again for the next new entry. Deleted: a replacement is made.
         Find(fresh,inboxId)->enabled=false;
         source.entries.push_back({{id(956),"C:\\Desktop\\fourth.txt",{},ItemKind::File},false});
         SyncDesktop(fresh,source,key,secondId);
@@ -461,16 +471,90 @@ int main(){
         Expect(DeleteTab(fresh,inboxId)==Change::Changed,"delete the collection");
         source.entries.push_back({{id(957),"C:\\Desktop\\fifth.txt",{},ItemKind::File},false});
         SyncDesktop(fresh,source,key,secondId);
-        Expect(Find(fresh,secondId)&&Find(fresh,secondId)->items.size()==1&&Find(fresh,secondId)->items[0].path=="C:\\Desktop\\fifth.txt",
-            "after the collection was deleted a new one is made, for what is new since");
+        Expect(Find(fresh,secondId)&&Find(fresh,secondId)->title==NewEntriesFallbackTitle&&Find(fresh,secondId)->parent=="default"&&
+            Find(fresh,secondId)->items.size()==1&&Find(fresh,secondId)->items[0].path=="C:\\Desktop\\fifth.txt"&&
+            fresh.newEntries.replacementCollection,"deleting New creates a merged New Icons tab for later entries");
+        Expect(Rename(*Find(fresh,secondId),u8"后续新增")==Change::Changed,"rename the replacement tab");
+        source.entries.push_back({{id(958),"C:\\Desktop\\sixth.txt",{},ItemKind::File},false});
+        SyncDesktop(fresh,source,key,thirdId);
+        Expect(Find(fresh,secondId)->items.size()==2&&Find(fresh,thirdId)==nullptr,
+            "a renamed replacement tab remains the destination");
         // Switched off: back to the desktop tabs. Switched on again: a new starting point.
         fresh.newEntries.enabled=false;
-        source.entries.push_back({{id(958),"C:\\Desktop\\sixth.txt",{},ItemKind::File},false});
+        source.entries.push_back({{id(959),"C:\\Desktop\\seventh.txt",{},ItemKind::File},false});
         SyncDesktop(fresh,source,key,secondId);
-        Expect(!fresh.newEntries.seeded&&Find(fresh,secondId)->items.size()==1&&
-            std::any_of(Find(fresh,filesId)->items.begin(),Find(fresh,filesId)->items.end(),[](const Item& item){return item.path=="C:\\Desktop\\sixth.txt";}),
+        Expect(!fresh.newEntries.seeded&&Find(fresh,secondId)->items.size()==2&&
+            std::any_of(Find(fresh,filesId)->items.begin(),Find(fresh,filesId)->items.end(),[](const Item& item){return item.path=="C:\\Desktop\\seventh.txt";}),
             "with the switch off new entries go to the desktop tabs");
         Expect(Valid(fresh,key),"the state stays valid");
+
+        auto renamed=DesktopDefaults();DesktopSnapshot baseline;baseline.complete=true;
+        SyncDesktop(renamed,baseline,key);
+        Expect(Rename(*Find(renamed,inboxId),u8"我的收纳")==Change::Changed,"rename the default New tab");
+        baseline.entries.push_back({{id(960),"C:\\Desktop\\after-rename.txt",{},ItemKind::File},false});
+        SyncDesktop(renamed,baseline,key,thirdId);
+        Expect(Find(renamed,inboxId)->title==u8"我的收纳"&&Find(renamed,inboxId)->items.empty()&&
+            Find(renamed,thirdId)&&Find(renamed,thirdId)->title==NewEntriesFallbackTitle&&
+            Find(renamed,thirdId)->items.size()==1,"renaming New preserves it and creates New Icons only for later entries");
+        std::string renamedText;State renamedReloaded;
+        Expect(Encode(renamed,renamedText)&&Decode(renamedText,renamedReloaded,key)&&
+            renamedReloaded.newEntries.replacementCollection,"the replacement collection choice survives restart");
+        baseline.entries.push_back({{id(961),"C:\\Desktop\\after-restart.txt",{},ItemKind::File},false});
+        SyncDesktop(renamedReloaded,baseline,key,"44444444-4444-4444-8444-444444444444");
+        Expect(Find(renamedReloaded,thirdId)->items.size()==2,
+            "a restart continues using the replacement collection");
+    }
+    {
+        auto migrated=DesktopDefaults();
+        migrated.collections.erase(std::remove_if(migrated.collections.begin(),migrated.collections.end(),[](const auto& value){
+            return value.id==NewEntriesDefaultCollectionId;
+        }),migrated.collections.end());
+        migrated.newEntries.collection="88888888-8888-4888-8888-888888888888";
+        migrated.newEntries.defaultTabsMerged=true;
+        Expect(EnsureDesktopCollections(migrated)&&migrated.newEntries.collection==NewEntriesDefaultCollectionId&&
+            Find(migrated,NewEntriesDefaultCollectionId)&&Find(migrated,NewEntriesDefaultCollectionId)->title==NewEntriesTitle&&
+            Host(migrated,NewEntriesDefaultCollectionId)->id=="default",
+            "a stale legacy inbox reference restores the missing default New tab");
+    }
+    {
+        const std::string customId="77777777-7777-4777-8777-777777777777";
+        auto legacySplit=DesktopDefaults();const std::string filesId=legacySplit.collections[1].id;
+        Expect(DetachTab(legacySplit,filesId,Bounds{400,100,420,392})==Change::Changed&&
+            CreateCollection(legacySplit,customId,u8"工作")==Change::Changed&&
+            MergeGroup(legacySplit,customId,filesId)==Change::Changed,
+            "legacy Files window has a custom sibling tab");
+        legacySplit.newEntries.defaultTabsMerged=false;
+        Expect(EnsureDesktopCollections(legacySplit)&&legacySplit.newEntries.defaultTabsMerged&&
+            Host(legacySplit,"default")->id=="default"&&Host(legacySplit,filesId)->id=="default"&&
+            Host(legacySplit,NewEntriesDefaultCollectionId)->id=="default"&&Host(legacySplit,customId)->id==customId,
+            "first migration merges the three defaults and preserves the custom window");
+        Expect(DetachTab(legacySplit,filesId,Bounds{400,100,420,392})==Change::Changed&&
+            !EnsureDesktopCollections(legacySplit)&&Host(legacySplit,filesId)->id==filesId,
+            "a Files tab manually split after migration stays split");
+    }
+    {
+        const std::string inboxId="55555555-5555-4555-8555-555555555555",customId="66666666-6666-4666-8666-666666666666";
+        auto legacy=Defaults();
+        Expect(CreateCollection(legacy,inboxId,NewEntriesTitle)==Change::Changed&&
+            CreateCollection(legacy,customId,u8"工作")==Change::Changed,"legacy auto-collection fixture");
+        Find(legacy,inboxId)->items.push_back({id(970),"C:\\Desktop\\kept.txt",u8"kept.txt",ItemKind::File,true});
+        Expect(MergeGroup(legacy,customId,inboxId)==Change::Changed,"legacy custom tab shares the old New window");
+        legacy.newEntries.collection=inboxId;legacy.newEntries.seeded=true;
+        std::string oldText;State decodedOld;
+        Expect(Encode(legacy,oldText)&&Decode(oldText,decodedOld,key)&&!decodedOld.newEntries.defaultTabsMerged&&
+            !decodedOld.newEntries.replacementCollection,"old saved state without migration fields remains readable");
+        legacy=std::move(decodedOld);
+        Expect(EnsureDesktopCollections(legacy)&&legacy.newEntries.defaultTabsMerged&&
+            Host(legacy,inboxId)->id=="default"&&Find(legacy,inboxId)->items.size()==1&&
+            Host(legacy,customId)->id==customId,
+            "upgrade merges the old New tab but leaves its custom sibling in its own window");
+        Expect(DetachTab(legacy,inboxId,Bounds{400,100,420,392})==Change::Changed&&
+            !EnsureDesktopCollections(legacy)&&Host(legacy,inboxId)->id==inboxId,
+            "a user-detached New tab stays detached after migration");
+        std::string migratedText;State migrated;
+        Expect(Encode(legacy,migratedText)&&Decode(migratedText,migrated,key)&&migrated.newEntries.defaultTabsMerged&&
+            !EnsureDesktopCollections(migrated)&&Host(migrated,inboxId)->id==inboxId,
+            "the one-time merge marker survives restart");
     }
     {
         DesktopSnapshot source;source.complete=true;

@@ -96,7 +96,8 @@ bool MaterialCapturePermissionSession::Defer(ui::PageCommand command, HWND sourc
 }
 bool MaterialCapturePermissionSession::Defer(NativeMaterialRequest request, DWORD wakeThread, bool verification) {
     const auto source = request.source;
-    return impl_->Defer(std::move(request), true, true, source, wakeThread, verification, source);
+    const bool glass = !request.acrylic;
+    return impl_->Defer(std::move(request), true, glass, source, wakeThread, verification, source);
 }
 
 std::optional<MaterialCapturePermissionSession::Result> MaterialCapturePermissionSession::Drain() {

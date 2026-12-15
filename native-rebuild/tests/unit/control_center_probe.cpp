@@ -27,8 +27,17 @@ void Shot(RECT r,const wchar_t* path){
 int main(int argc,char** argv){
     if(argc>1&&std::string(argv[1])=="net"){winrt::init_apartment(winrt::apartment_type::multi_threaded);
         std::cout<<"accent="<<std::hex<<control_center::AccentColor()<<std::dec<<std::endl;control_center::ScanNetworks();Sleep(3500);
-        for(const auto& n:control_center::Networks())std::wcout<<L"net signal="<<n.signal<<L" secured="<<n.secured<<L" connected="<<n.connected<<L" known="<<n.known<<std::endl;
-        for(const auto& d:control_center::PairedDevices())std::wcout<<L"device connected="<<d.connected<<std::endl;return 0;}
+        DWORD wifiError = ERROR_SUCCESS;
+        const auto networks = control_center::Networks(&wifiError);
+        const auto bluetoothStarted = GetTickCount64();
+        const auto bluetooth = control_center::BluetoothDevices();
+        std::cout << "wifi-networks=" << networks.size() << " wifi-error=" << wifiError
+                  << " bluetooth-devices=" << bluetooth.devices.size()
+                  << " bluetooth-incomplete=" << bluetooth.incomplete
+                  << " bluetooth-ms=" << GetTickCount64() - bluetoothStarted << '\n';
+        winrt::uninit_apartment();
+        return 0;
+    }
     if(argc>1&&std::string(argv[1])=="tray"){SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         MONITORINFO monitor{sizeof(monitor)};GetMonitorInfoW(MonitorFromWindow(FindWindowW(L"Shell_TrayWnd",nullptr),MONITOR_DEFAULTTOPRIMARY),&monitor);
         const HWND previous=GetForegroundWindow();POINT anchor{monitor.rcWork.right-180,monitor.rcWork.bottom-30};const bool ok=control_center::OpenTrayOverflow(anchor);Pump(600);

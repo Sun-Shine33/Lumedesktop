@@ -20,9 +20,15 @@ int main() {
         LR"({"version":1,"scope":"app-settings","action":"uiTheme","value":"light-blue"})");
     Check(theme && theme->action == ApplicationSettingsAction::UiTheme && theme->uiTheme == "light-blue",
           "theme selection reaches the typed backend");
-    const auto balanced = ParseApplicationSettingsPageJson(
-        LR"({"version":1,"scope":"app-settings","action":"balancedMode","value":false})");
-    Check(balanced && !balanced->flag, "false is not treated as a missing value");
+    const auto autostart = ParseApplicationSettingsPageJson(
+        LR"({"version":1,"scope":"app-settings","action":"autostart","value":false})");
+    Check(autostart && autostart->action == ApplicationSettingsAction::Autostart && !autostart->flag,
+          "false is retained for a supported boolean command");
+    const auto performance = ParseApplicationSettingsPageJson(
+        LR"({"version":1,"scope":"app-settings","action":"performanceSettings","value":{"fullscreenBehavior":"pause","focusBehavior":"ignore","batteryBehavior":"pause","powerSaverBehavior":"pause","remoteDesktopBehavior":"ignore","restartAfterLockScreen":false,"displayPausePolicy":"per-display","algorithm":"foreground"}})");
+    Check(performance && performance->action == ApplicationSettingsAction::PerformanceSettings &&
+          !performance->performanceSettings.restartAfterLockScreen,
+          "current typed performance settings preserve false values");
     for(const auto* action:{L"interfaceScale",L"previewInterfaceScale"}) {
         for(const int percent:{50,62,75}) {
             const auto command=ParseApplicationSettingsPageJson(std::wstring(L"{\"version\":1,\"scope\":\"app-settings\",\"action\":\"")+

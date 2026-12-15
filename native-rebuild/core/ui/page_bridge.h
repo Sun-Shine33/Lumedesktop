@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/dynamic_island/expanded_widgets.h"
+#include "core/weather/weather.h"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,7 +27,7 @@ enum class PageCommand {
     ClockInsideDream,
     ClockSimple,
     ClockLargeDate, ClockAnalogClassic, ClockDigitalCard, ClockAnalogMinimal, ClockAnalogSquare,
-    ClockMaterialNone, ClockMaterialLiquid, ClockMaterialFrosted,
+    ClockMaterialNone, ClockMaterialLiquid, ClockMaterialFrosted, ClockMaterialAcrylic,
     ClockReset,
     CalendarEnable,
     CalendarDisable,
@@ -35,7 +36,7 @@ enum class PageCommand {
     CalendarTodo,
     CalendarIsland,
     CalendarLiquidGlass,
-    CalendarFrostedGlass,
+    CalendarFrostedGlass, CalendarAcrylic,
     CalendarSolid,
     CalendarTextColor,
     CalendarHighlightColor,
@@ -44,20 +45,20 @@ enum class PageCommand {
     PerformanceEnable,
     PerformanceDisable,
     PerformanceLiquidGlass,
-    PerformanceFrostedGlass,
+    PerformanceFrostedGlass, PerformanceAcrylic,
     PerformanceReset,
     PerformanceResourceSnapshot,
     AlmanacEnable,
     AlmanacDisable,
     AlmanacLiquidGlass,
-    AlmanacFrostedGlass,
+    AlmanacFrostedGlass, AlmanacAcrylic,
     AlmanacReset,
-    WeatherEnable, WeatherDisable, WeatherLiquidGlass, WeatherFrostedGlass, WeatherReset, WeatherRefresh,
+    WeatherEnable, WeatherDisable, WeatherLiquidGlass, WeatherFrostedGlass, WeatherAcrylic, WeatherReset, WeatherRefresh,
     WeatherLocationSettings,
     WeatherCityAuto, WeatherCityBeijing, WeatherCityShanghai, WeatherCityGuangzhou,
-    WeatherCityShenzhen, WeatherCityHangzhou, WeatherCityChengdu, WeatherCityWuhan, WeatherCityNanjing,
+    WeatherCityShenzhen, WeatherCityHangzhou, WeatherCityChengdu, WeatherCityWuhan, WeatherCityNanjing, WeatherCityZhengzhou,
     WeatherStyle1, WeatherStyle2, WeatherStyle3, WeatherStyle4,
-    OrganizerEnable, OrganizerDisable, OrganizerLiquidGlass, OrganizerFrostedGlass, OrganizerReset,
+    OrganizerEnable, OrganizerDisable, OrganizerLiquidGlass, OrganizerFrostedGlass, OrganizerAcrylic, OrganizerReset,
     OrganizerIconScaleFirst,
     OrganizerIconScaleLast = OrganizerIconScaleFirst + 70,
     OrganizerIconSpacingFirst,
@@ -77,14 +78,15 @@ enum class PageCommand {
     MinimizeDurationLast = MinimizeDurationFirst + 1950,
     MinimizeUnhideDurationFirst,
     MinimizeUnhideDurationLast = MinimizeUnhideDurationFirst + 5000,
-    RadialEnable, RadialDisable, RadialLiquidGlass, RadialFrostedGlass, RadialReset,
+    RadialEnable, RadialDisable, RadialLiquidGlass, RadialFrostedGlass, RadialAcrylic, RadialReset,
     RadialCaptureBegin, RadialCaptureEnd,
     // The range represents encoded shortcut codes 1..4095; invalid keys have no command.
     RadialShortcutFirst,
     RadialShortcutLast = RadialShortcutFirst + 4094,
-    DockEnable, DockDisable, DockLiquidGlass, DockFrostedGlass, DockReset,
+    DockEnable, DockDisable, DockLiquidGlass, DockFrostedGlass, DockAcrylic, DockReset,
     DockNoMaterial, DockReflectionOn, DockReflectionOff,
     DockSystemTrayOn, DockSystemTrayOff,
+    DockNotificationAreaOn, DockNotificationAreaOff,
     DockSummonEnable, DockSummonDisable, DockSummonCaptureBegin, DockSummonCaptureEnd,
     DockSummonShortcutMode, DockSummonEdgeMode,
     DockSummonShortcutFirst,
@@ -111,13 +113,13 @@ enum class PageCommand {
     DockReflectionRatioLast = DockReflectionRatioFirst + 100,
     DockReflectionTransparencyFirst,
     DockReflectionTransparencyLast = DockReflectionTransparencyFirst + 100,
-    TodayTodoEnable, TodayTodoDisable, TodayTodoLiquidGlass, TodayTodoFrostedGlass, TodayTodoSolid, TodayTodoReset,
+    TodayTodoEnable, TodayTodoDisable, TodayTodoLiquidGlass, TodayTodoFrostedGlass, TodayTodoAcrylic, TodayTodoSolid, TodayTodoReset,
     IslandEnable, IslandDisable, IslandLock, IslandUnlock, IslandReset,
     IslandExpand, IslandCollapse, IslandFocus, IslandStopFocus,
     IslandHideFullscreenOn, IslandHideFullscreenOff,
     IslandTopmostOn, IslandTopmostOff, IslandHoverOn, IslandHoverOff, IslandAutoHideOn, IslandAutoHideOff,
     IslandSizeSmall, IslandSizeStandard, IslandSizeLarge,
-    IslandMaterialNone, IslandMaterialLiquid, IslandMaterialFrosted,
+    IslandMaterialNone, IslandMaterialLiquid, IslandMaterialFrosted, IslandMaterialAcrylic,
     IslandShapeStandard, IslandShapeCapsule, IslandResetAppearance,
     IslandClockSimple, IslandClockProgress, IslandClockDigital, IslandClockDate, IslandClockFlip, IslandClockPixel,
     IslandAnimationSlow, IslandAnimationNormal, IslandAnimationFast,
@@ -165,7 +167,7 @@ enum class PageCommand {
     // Settings that used to live in the widgets' right-click menus. The
     // colour and position commands open the native picker over the manager.
     ClockColor, ClockPosition, ClockCenter, ClockCenterHorizontal,
-    ClockScaleFirst, ClockScaleLast = ClockScaleFirst + 250,
+    ClockScaleFirst, ClockScaleLast = ClockScaleFirst + 260,
     PerformanceStyle1, PerformanceStyle2, PerformanceColor,
     SpectrumColor, TodayTodoColor,
     // "instance|1..16": the widget of that kind the settings page shows.
@@ -180,7 +182,7 @@ enum class PageCommand {
     OrganizerInstanceFirst, OrganizerInstanceLast = OrganizerInstanceFirst + 63,
     OrganizerCollectNewOn, OrganizerCollectNewOff,
     // The tomato timer.
-    PomodoroEnable, PomodoroDisable, PomodoroLiquidGlass, PomodoroFrostedGlass, PomodoroReset,
+    PomodoroEnable, PomodoroDisable, PomodoroLiquidGlass, PomodoroFrostedGlass, PomodoroAcrylic, PomodoroReset,
     PomodoroStyleFirst, PomodoroStyleLast = PomodoroStyleFirst + 1,
     PomodoroFocusFirst, PomodoroFocusLast = PomodoroFocusFirst + 119,
     PomodoroShortBreakFirst, PomodoroShortBreakLast = PomodoroShortBreakFirst + 59,
@@ -190,14 +192,14 @@ enum class PageCommand {
     PomodoroToggle, PomodoroSkip, PomodoroRestart, PomodoroColor,
     PomodoroInstanceFirst, PomodoroInstanceLast = PomodoroInstanceFirst + 15,
     // The countdown.
-    CountdownEnable, CountdownDisable, CountdownLiquidGlass, CountdownFrostedGlass, CountdownReset,
+    CountdownEnable, CountdownDisable, CountdownLiquidGlass, CountdownFrostedGlass, CountdownAcrylic, CountdownReset,
     CountdownStyleFirst, CountdownStyleLast = CountdownStyleFirst + 2,
     CountdownPresetFirst, CountdownPresetLast = CountdownPresetFirst + 7,
     CountdownYearlyOn, CountdownYearlyOff, CountdownCountUpOn, CountdownCountUpOff, CountdownEdit, CountdownColor, CountdownAccent,
     CountdownInstanceFirst, CountdownInstanceLast = CountdownInstanceFirst + 15,
     CountdownDateFirst, CountdownDateLast = CountdownDateFirst + 2932896,
     // 时光: photos and videos.
-    MomentsEnable, MomentsDisable, MomentsLiquidGlass, MomentsFrostedGlass, MomentsReset,
+    MomentsEnable, MomentsDisable, MomentsLiquidGlass, MomentsFrostedGlass, MomentsAcrylic, MomentsReset,
     MomentsStyleFirst, MomentsStyleLast = MomentsStyleFirst + 1,
     MomentsIntervalFirst, MomentsIntervalLast = MomentsIntervalFirst + 597,
     MomentsShuffleOn, MomentsShuffleOff, MomentsAdd, MomentsClear,
@@ -209,6 +211,18 @@ enum class PageCommand {
     WeatherMaterialNone, OrganizerMaterialNone, RadialMaterialNone,
     TodayTodoMaterialNone, PomodoroMaterialNone, CountdownMaterialNone,
     MomentsMaterialNone,
+    WeatherSearchCityFirst,
+    WeatherSearchCityLast = WeatherSearchCityFirst + weather::SearchCityCapacity - 1,
+    TodayTodoInstanceFirst, TodayTodoInstanceLast = TodayTodoInstanceFirst + 31,
+    // Size commands are appended to keep all existing page command values stable.
+    WeatherScaleFirst, WeatherScaleLast = WeatherScaleFirst + 250,
+    AlmanacScaleFirst, AlmanacScaleLast = AlmanacScaleFirst + 250,
+    PerformanceScaleFirst, PerformanceScaleLast = PerformanceScaleFirst + 250,
+    TodayTodoScaleFirst, TodayTodoScaleLast = TodayTodoScaleFirst + 250,
+    CalendarScaleFirst, CalendarScaleLast = CalendarScaleFirst + 250,
+    MomentsScaleFirst, MomentsScaleLast = MomentsScaleFirst + 250,
+    PomodoroScaleFirst, PomodoroScaleLast = PomodoroScaleFirst + 250,
+    CountdownScaleFirst, CountdownScaleLast = CountdownScaleFirst + 250,
 };
 
 // Only the exact, versioned page protocol is accepted; no normalization.

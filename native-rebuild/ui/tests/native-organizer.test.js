@@ -157,8 +157,8 @@ test('organizer settings explain reference-only removal and confirmed state',()=
   assert.match(html,/data-select-value="frosted-glass"/);
   const details=organizerPage(state,'details');
   assert.match(details,/显示方式.*折叠或展开.*列表或图标/);
-  assert.match(details,/右键图标.*删除设置.*移出收纳.*保留原文件/);
-  assert.match(details,/删除图标.*确认.*回收站/);
+  assert.match(details,/右键图标.*Windows 文件菜单.*Delete 键.*移出收纳.*保留原文件/);
+  assert.doesNotMatch(details,/删除设置/);
   assert.doesNotMatch(html,/未接入/);
   const pending=reduce(state,{type:'request',scope:'organizer'});
   assert.match(card({id:'organizer',title:'图标收纳'},pending,true),/data-action="organizer-toggle" disabled/);
@@ -194,7 +194,8 @@ test('organizer settings omit collected-item statistics while retaining controls
 });
 test('organizer icon size is bounded, acknowledged and exposed as a slider',()=>{
   assert.equal(initialState().organizer.iconScale,70);
-  assert.match(organizerPage(initialState(),'details'),/两个标签.*70%/);
+  assert.match(organizerPage(initialState(),'details'),/三个标签.*70%/);
+  assert.match(organizerPage(initialState(),'details'),/关闭后不再自动收集到「新增」/);
   const sent=[];const bridge=createBridge({postMessage:value=>sent.push(value)});
   for(const scale of [50,51,100,119,120]){
     assert.equal(bridge.send('organizer','iconScale',scale),true);

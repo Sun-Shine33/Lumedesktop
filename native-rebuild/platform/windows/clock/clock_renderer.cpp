@@ -127,8 +127,8 @@ std::wstring ZoneCity() {
     return text.substr(first,text.find_last_not_of(L' ')-first+1);
 }
 
-// The square card clocks. `size` is the card's side in DIP; the target's
-// origin is the card's top-left corner.
+// The dial and text share a square design. The caller centres that design
+// inside the independently sized panel and supplies its side in DIP.
 bool DrawCard(IDWriteFactory* write, ID2D1Factory* factory, ID2D1RenderTarget* target, clock::Style style,
               const clock::Appearance& appearance, const SYSTEMTIME& time, float size) {
     const float unit=size/170.0f;
@@ -291,7 +291,7 @@ bool ClockRenderer::Initialize() {
 }
 
 bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearance,
-                           const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool fallbackPanel, bool interactive) {
+                           const SYSTEMTIME& time, unsigned dpi, ClockBitmap& bitmap, bool interactive) {
     if (!clock::ValidAppearance(appearance) || clock::Index(style)>=clock::kStyleCount || dpi<48 || dpi>768 ||
         time.wMonth<1 || time.wMonth>12 || time.wDayOfWeek>6 || time.wHour>23 || time.wMinute>59 || time.wSecond>59 || !Initialize()) return false;
     const float scale=static_cast<float>(appearance.scale)/100.0f;
@@ -307,8 +307,8 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     const float baseHeight=appearance.legacySize ? 152.0f : 190.0f;
     const float stripWidth=baseWidth*scale,stripHeight=baseHeight*scale;
     float unit=card ? scale : scale*std::min((baseWidth-32.0f)/designWidth,(baseHeight-28.0f)/designHeight);
-    float width=card ? stripHeight : designWidth*unit;
-    float height=card ? stripHeight : designHeight*unit;
+    float width=designWidth*unit;
+    float height=designHeight*unit;
     struct Line { Com<IDWriteTextLayout> layout; D2D1_COLOR_F tint{}; float y=0; };
     std::vector<std::unique_ptr<Line>> lines;
     // How far the ink reaches past each side of the design box; negative
@@ -406,7 +406,8 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     // The window is the strip itself (or the card); the text block is centred
     // on it by its ink, so a swash on one side does not push it off centre.
     const float pixelScale=static_cast<float>(dpi)/96.0f;
-    const float fullWidth=card ? width : stripWidth,fullHeight=card ? height : stripHeight;
+    const float fullWidth=card ? clock::CardWidth(appearance) : stripWidth;
+    const float fullHeight=card ? clock::CardHeight(appearance) : stripHeight;
     const float drawX=card ? 0.0f : std::round(((fullWidth-width)/2+(left-right)/2)*pixelScale)/pixelScale;
     const float drawY=card ? 0.0f : std::round(((fullHeight-height)/2+(top-bottom)/2)*pixelScale)/pixelScale;
     bitmap.originX=0;
@@ -415,8 +416,11 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     bitmap.height=static_cast<unsigned>(std::ceil(fullHeight*pixelScale));
     bitmap.panel=panel;
     const bool hitBody=panel || (interactive && (!appearance.customColor || appearance.alpha!=0));
-    bitmap.cornerRadius=hitBody ? std::min(widget_corner::Resolve(glassScope_,(card ? 34.0f : 22.0f)*scale,scale),
-        std::min(fullWidth,fullHeight)/2.0f) : 0.0f;
+    bitmap.cornerRadius=0;
+    if (hitBody) {
+        bitmap.cornerRadius=card ? widget_corner::PanelRadius(glassScope_,fullWidth,fullHeight) :
+            std::min(widget_corner::Resolve(glassScope_,22.0f*scale,scale),std::min(fullWidth,fullHeight)/2.0f);
+    }
     Com<IWICBitmap> surface;
     Com<ID2D1RenderTarget> target;
     if (FAILED(state_->wic->CreateBitmap(bitmap.width,bitmap.height,GUID_WICPixelFormat32bppPBGRA,WICBitmapCacheOnLoad,surface.put()))) return false;
@@ -426,13 +430,11 @@ bool ClockRenderer::Render(clock::Style style, const clock::Appearance& appearan
     target->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
     target->BeginDraw();
     target->Clear(D2D1::ColorF(0,0,0,0));
-    if (panel && fallbackPanel) {
-        // No glass on this machine: a plain dark card keeps the clock readable.
-        Com<ID2D1SolidColorBrush> body;
-        if (SUCCEEDED(target->CreateSolidColorBrush(D2D1::ColorF(0.08f,0.09f,0.11f,0.62f),body.put())))
-            target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(0,0,fullWidth,fullHeight),bitmap.cornerRadius,bitmap.cornerRadius),body.get());
+    if (card) {
+        const float side=std::min(fullWidth,fullHeight);
+        target->SetTransform(D2D1::Matrix3x2F::Translation((fullWidth-side)/2,(fullHeight-side)/2));
+        success=DrawCard(state_->write.get(),state_->draw.get(),target.get(),style,appearance,time,side);
     }
-    if (card) success=DrawCard(state_->write.get(),state_->draw.get(),target.get(),style,appearance,time,width);
     for (const auto& prepared:lines) {
         Com<ID2D1SolidColorBrush> brush;
         if (FAILED(target->CreateSolidColorBrush(prepared->tint,brush.put()))) { success=false; break; }

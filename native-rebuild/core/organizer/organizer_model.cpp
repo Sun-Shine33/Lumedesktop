@@ -190,7 +190,7 @@ void PromoteFirstChild(State& state,const std::string& hostId){
     heir->parent.clear();heir->bounds=host->bounds;
     if(heir->id!=DefaultCollectionId)heir->enabled=host->enabled;
     heir->locked=host->locked;
-    heir->frosted=host->frosted;heir->transparent=host->transparent;heir->mode=host->mode;heir->layout=host->layout;
+    heir->frosted=host->frosted;heir->transparent=host->transparent;heir->acrylic=host->acrylic;heir->mode=host->mode;heir->layout=host->layout;
     heir->iconScale=host->iconScale;heir->iconSpacing=host->iconSpacing;heir->showNames=host->showNames;
     heir->active=host->active==hostId||host->active==heirId?std::string{}:host->active;
     for(auto& value:state.collections)if(value.parent==hostId&&value.id!=heirId)value.parent=heirId;
@@ -236,7 +236,7 @@ Change DetachTab(State& state,std::string_view tabId,Bounds bounds){
     const auto* host=Find(state,tab->parent);if(!host)return Change::Invalid;
     tab->bounds=bounds;
     if(tab->id!=DefaultCollectionId)tab->enabled=true;
-    tab->locked=false;tab->frosted=host->frosted;tab->transparent=host->transparent;
+    tab->locked=false;tab->frosted=host->frosted;tab->transparent=host->transparent;tab->acrylic=host->acrylic;
     tab->mode=Mode::Expanded;tab->layout=host->layout;tab->active.clear();
     tab->iconScale=host->iconScale;tab->iconSpacing=host->iconSpacing;tab->showNames=host->showNames;
     const std::string hostId=tab->parent;tab->parent.clear();
@@ -270,7 +270,7 @@ Change MoveTab(State& state,std::string_view tabId,std::size_t to){
         next->parent.clear();next->bounds=previous->bounds;
         if(next->id!=DefaultCollectionId)next->enabled=previous->enabled;
         next->locked=previous->locked;
-        next->frosted=previous->frosted;next->transparent=previous->transparent;next->mode=previous->mode;next->layout=previous->layout;
+        next->frosted=previous->frosted;next->transparent=previous->transparent;next->acrylic=previous->acrylic;next->mode=previous->mode;next->layout=previous->layout;
         next->iconScale=previous->iconScale;next->iconSpacing=previous->iconSpacing;next->showNames=previous->showNames;
         next->active=visible==newHost?std::string{}:visible;
         previous->parent=newHost;previous->active.clear();previous->bounds.reset();
@@ -290,7 +290,7 @@ void SyncGroups(State& state){
     for(auto& tab:state.collections){
         if(tab.parent.empty())continue;
         const auto* host=Find(state,tab.parent);if(!host)continue;
-        tab.mode=host->mode;tab.layout=host->layout;tab.frosted=host->frosted;tab.transparent=host->transparent;tab.locked=host->locked;
+        tab.mode=host->mode;tab.layout=host->layout;tab.frosted=host->frosted;tab.transparent=host->transparent;tab.acrylic=host->acrylic;tab.locked=host->locked;
         tab.iconScale=host->iconScale;tab.iconSpacing=host->iconSpacing;tab.showNames=host->showNames;
         if(tab.id!=DefaultCollectionId)tab.enabled=true;
         tab.bounds.reset();tab.active.clear();
@@ -301,7 +301,7 @@ bool PruneClosedEmpty(State& state){
     std::set<std::string> parents;
     for(const auto& value:state.collections)if(!value.parent.empty())parents.insert(value.parent);
     state.collections.erase(std::remove_if(state.collections.begin(),state.collections.end(),[&](const auto& value){
-        return value.id!=DefaultCollectionId&&value.desktopRole==DesktopRole::None&&value.parent.empty()&&!value.enabled&&value.items.empty()&&
+        return value.id!=DefaultCollectionId&&value.id!=NewEntriesDefaultCollectionId&&value.desktopRole==DesktopRole::None&&value.parent.empty()&&!value.enabled&&value.items.empty()&&
             !parents.count(value.id);
     }),state.collections.end());
     return state.collections.size()!=before;
@@ -432,7 +432,7 @@ Change RemoveCollection(State& state,std::string_view id){
 }
 Change Reset(Collection& collection){
     const auto title=collection.desktopRole==DesktopRole::Applications?u8"桌面":collection.desktopRole==DesktopRole::Files?u8"文件":
-        collection.id==DefaultCollectionId?u8"桌面收纳":u8"新建收纳";
+        collection.id==DefaultCollectionId?u8"桌面收纳":collection.id==NewEntriesDefaultCollectionId?NewEntriesTitle:u8"新建收纳";
     if(collection.title==title&&SameBounds(collection.bounds,{})&&collection.iconScale==70&&
         collection.iconSpacing==DefaultIconSpacing&&collection.showNames&&collection.accent==Accent::None)
         return Change::Unchanged;

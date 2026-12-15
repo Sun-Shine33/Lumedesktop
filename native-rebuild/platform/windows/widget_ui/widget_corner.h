@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include "platform/windows/material/glass_scope.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -12,7 +13,7 @@
 namespace lume::platform::windows::widget_corner {
 inline constexpr float Minimum=0,Maximum=48,Default=22;  // DIP
 // Room for every kind's added widgets (glass_scope::ForInstance).
-inline constexpr std::size_t Scopes=256;
+inline constexpr std::size_t Scopes=glass_scope::TodayTodoExtraBase+glass_scope::InstancesPerKind;
 // Stored as the radius plus one, so that zero-initialised means no choice.
 // Atomic because renderers may read from a worker thread.
 inline std::array<std::atomic<float>,Scopes>& Stored() {
@@ -29,6 +30,11 @@ inline UINT Message() {
 inline float Resolve(uint32_t scope,float natural,float scale=1) {
     const float stored=scope<Scopes?Stored()[scope].load():0;
     return stored<1?natural:(stored-1)*scale;
+}
+// Default shape for resizable desktop panels. The override is a radius in DIP.
+inline float PanelRadius(uint32_t scope,float width,float height) {
+    const float natural=std::max(Default,std::min(width*.064705882353f,height*.061111111111f));
+    return std::clamp(Resolve(scope,natural),0.f,std::min(width,height)/2);
 }
 // radius null: back to the layout's own. Call on the thread that owns the
 // widget windows; they repaint when the value changed.

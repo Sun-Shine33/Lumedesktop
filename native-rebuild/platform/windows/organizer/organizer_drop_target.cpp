@@ -1,4 +1,5 @@
 #include "platform/windows/organizer/organizer_drop_target.h"
+#include "platform/windows/lume_window_ids.h"
 #include <ole2.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -6,6 +7,7 @@
 #include <atomic>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace lume::platform::windows {
@@ -127,6 +129,8 @@ private:
 struct ShellShortcut final {
     ~ShellShortcut() { CoTaskMemFree(id); }
     bool Resolve(const std::wstring& parsingName);
+    bool Resolve(IShellItem* item);
+    bool PrepareFile();
     bool Save() const;
     PIDLIST_ABSOLUTE id = nullptr;
     std::wstring folder, file;
@@ -199,7 +203,8 @@ bool ReadList(const Char* list, std::size_t units, std::size_t& count,
     return true;
 }
 
-bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths, bool locations) {
+bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths,
+                      bool locations, bool* hasShellLocations) {
     FORMATETC format{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_SHELLIDLIST)), nullptr,
                       DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     if (!format.cfFormat || data->QueryGetData(&format) != S_OK) return false;
@@ -229,6 +234,7 @@ bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::st
     // cannot fit the bounded source block, even if the Shell exposes it.
     if (FAILED(array->GetCount(&total)) || !total || total > payloadBytes / sizeof(UINT)) return false;
     std::size_t decodedBytes = 0, found = 0;
+    bool foundLocation = false;
     PathMemoryBudget budget;
     const auto consumePath = [&](const wchar_t* path, std::size_t& length) {
         length = 0;
@@ -248,13 +254,8 @@ bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::st
         if (FAILED(result) || !path) {
             // Virtual shell items have no local file; some targets accept them as shortcuts.
             if (!locations) continue;
-            PWSTR parsing = nullptr;
-            if (FAILED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &parsing)) || !parsing) continue;
-            struct FreeParsing { PWSTR value; ~FreeParsing() { CoTaskMemFree(value); } } freeParsing{parsing};
-            std::size_t length = 0;
-            if (!consumePath(parsing, length)) return false;
             ShellShortcut shortcut;
-            if (!shortcut.Resolve(parsing)) continue;
+            if (!shortcut.Resolve(item)) continue;
             // Preview the same output path on Enter and Drop. Only Drop writes
             // the shortcut, after its UTF-8 storage has passed the shared budget.
             if (!Utf8Path(shortcut.file.c_str(), shortcut.file.size(), nullptr, &budget)) return false;
@@ -262,6 +263,7 @@ bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::st
                 if (!shortcut.Save()) continue;
                 if (!Utf8Path(shortcut.file.c_str(), shortcut.file.size(), paths)) return false;
             }
+            foundLocation = true;
             ++found;
             continue;
         }
@@ -271,14 +273,13 @@ bool ReadShellPayload(IDataObject* data, std::size_t& count, std::vector<std::st
     }
     if (!found) return false;
     count = found;
+    if (hasShellLocations) *hasShellLocations = foundLocation;
     return true;
 }
 
-bool ReadPayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths = nullptr, bool locations = false) {
-    count = 0;
-    if (!data) return false;
+bool ReadFilePayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths) {
     FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    if (data->QueryGetData(&format) != S_OK) return ReadShellPayload(data, count, paths, locations);
+    if (data->QueryGetData(&format) != S_OK) return false;
     Medium medium;
     if (FAILED(data->GetData(&format, &medium.value)) || medium.value.tymed != TYMED_HGLOBAL ||
         !medium.value.hGlobal) return false;
@@ -299,11 +300,29 @@ bool ReadPayload(IDataObject* data, std::size_t& count, std::vector<std::string>
     return ReadList(reinterpret_cast<const char*>(start), remaining, count, paths);
 }
 
+bool ReadPayload(IDataObject* data, std::size_t& count, std::vector<std::string>* paths = nullptr,
+                 bool locations = false, bool* hasShellLocations = nullptr) {
+    count = 0;
+    if (hasShellLocations) *hasShellLocations = false;
+    if (!data) return false;
+    const auto before = paths ? paths->size() : 0;
+    // A Shell selection can publish both formats. HDROP contains only files,
+    // so a target that accepts virtual items must read the full selection first.
+    const auto shell = [&] { return ReadShellPayload(data, count, paths, locations, hasShellLocations); };
+    const auto files = [&] { return ReadFilePayload(data, count, paths); };
+    if (locations ? shell() : files()) return true;
+    if (paths) paths->resize(before);
+    if (locations ? files() : shell()) return true;
+    if (paths) paths->resize(before);
+    return false;
+}
+
 struct Callbacks final {
     OrganizerDropTarget::Feedback feedback;
     OrganizerDropTarget::Drop drop;
     bool shellLocations = false;
 };
+thread_local std::map<HWND,std::weak_ptr<Callbacks>> dropCallbacks;
 
 class DropTarget final : public IDropTarget {
 public:
@@ -365,7 +384,7 @@ public:
         hovering_ = true;
         try {
             const bool positioned = ClientPixels(window_, screen, point_);
-            valid_ = ReadPayload(data, count_, nullptr, callbacks_ && callbacks_->shellLocations) && positioned;
+            valid_ = positioned && ReadPayload(data, count_, nullptr, callbacks_ && callbacks_->shellLocations, &hasShellLocations_);
             DWORD selected = valid_ ? AllowedEffect(allowed) : DROPEFFECT_NONE;
             if (!Notify(OrganizerDropFeedback::Phase::Enter, selected != DROPEFFECT_NONE)) {
                 valid_ = false;
@@ -455,7 +474,7 @@ private:
     bool Notify(OrganizerDropFeedback::Phase phase, bool supported) noexcept {
         const auto callbacks = callbacks_;
         if (!callbacks || !callbacks->feedback) return true;
-        try { callbacks->feedback({phase, point_, count_, supported}); return true; }
+        try { callbacks->feedback({phase, point_, count_, supported, hasShellLocations_}); return true; }
         catch (...) { return false; }
     }
 
@@ -464,6 +483,7 @@ private:
         const bool hadImage = std::exchange(imageEntered_, false);
         valid_ = false;
         count_ = 0;
+        hasShellLocations_ = false;
         const auto helper = helper_;
         if (helper && hadImage) {
             try { helper->DragLeave(); } catch (...) {}
@@ -477,6 +497,7 @@ private:
     std::shared_ptr<Callbacks> callbacks_;
     std::shared_ptr<IDropTargetHelper> helper_;
     bool helperAttempted_ = false;
+    bool hasShellLocations_ = false;
     bool registered_ = false, hovering_ = false, valid_ = false, imageEntered_ = false;
     std::size_t count_ = 0;
     POINT point_{};
@@ -485,7 +506,9 @@ private:
 
 struct OrganizerDropTarget::Impl final {
     IDropTarget* target = nullptr;
+    HWND window = nullptr;
     ~Impl() {
+        if (window) dropCallbacks.erase(window);
         if (target) { static_cast<DropTarget*>(target)->Detach(); target->Release(); }
     }
 };
@@ -501,8 +524,10 @@ bool OrganizerDropTarget::Attach(HWND window, Feedback feedback, Drop drop, bool
         if (FAILED(ole->result)) return false;
         auto callbacks = std::make_shared<Callbacks>(Callbacks{std::move(feedback), std::move(drop), shellLocations});
         auto impl = std::make_unique<Impl>();
-        impl->target = new DropTarget(window, std::move(ole), std::move(callbacks));
+        impl->target = new DropTarget(window, std::move(ole), callbacks);
         if (FAILED(static_cast<DropTarget*>(impl->target)->Register())) return false;
+        dropCallbacks.emplace(window, callbacks);
+        impl->window = window;
         impl_ = std::move(impl);
         return true;
     } catch (...) { return false; }
@@ -513,20 +538,50 @@ void OrganizerDropTarget::Detach() {
     detached.reset();
 }
 
+HWND OrganizerDropTarget::ShelfAt(POINT screen) {
+    const auto root = GetAncestor(WindowFromPoint(screen), GA_ROOT);
+    if (!root || !GetPropW(root, lume::window_ids::DesktopShelfProp)) return nullptr;
+    const auto found = dropCallbacks.find(root);
+    return found != dropCallbacks.end() && !found->second.expired() ? root : nullptr;
+}
+
+bool OrganizerDropTarget::DropOnShelf(HWND shelf, POINT screen, const std::vector<std::string>& paths) {
+    if (!shelf || paths.empty() || ShelfAt(screen) != shelf) return false;
+    const auto callbacks = dropCallbacks.at(shelf).lock();
+    POINT client = screen;
+    if (!callbacks || !ScreenToClient(shelf, &client)) return false;
+    try { return callbacks->drop(paths, client); }
+    catch (...) { return false; }
+}
+
 namespace {
+std::wstring ShellShortcutFolder() {
+    PWSTR local = nullptr;
+    const auto result = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
+    struct FreeFolder { PWSTR value; ~FreeFolder() { CoTaskMemFree(value); } } freeFolder{local};
+    return SUCCEEDED(result) && local ? std::wstring(local) + L"\\Lume\\shell-items" : std::wstring{};
+}
+
 bool ShellShortcut::Resolve(const std::wstring& parsingName) {
     if (parsingName.empty() || parsingName.size() > 1024) return false;
-    if (FAILED(SHParseDisplayName(parsingName.c_str(), nullptr, &id, 0, nullptr)) || !id) return false;
+    return SUCCEEDED(SHParseDisplayName(parsingName.c_str(), nullptr, &id, 0, nullptr)) && id && PrepareFile();
+}
+
+bool ShellShortcut::Resolve(IShellItem* item) {
+    return SUCCEEDED(SHGetIDListFromObject(item, &id)) && id && PrepareFile();
+}
+
+bool ShellShortcut::PrepareFile() {
     PWSTR display = nullptr;
     std::wstring name;
-    if (SUCCEEDED(SHGetNameFromIDList(id, SIGDN_NORMALDISPLAY, &display)) && display) { name = display; CoTaskMemFree(display); }
+    const auto result = SHGetNameFromIDList(id, SIGDN_NORMALDISPLAY, &display);
+    struct FreeName { PWSTR value; ~FreeName() { CoTaskMemFree(value); } } freeName{display};
+    if (SUCCEEDED(result) && display) name = display;
     for (auto& ch : name) if (ch < 32 || wcschr(L"<>:\"/\\|?*", ch)) ch = L'_';
     while (!name.empty() && (name.back() == L' ' || name.back() == L'.')) name.pop_back();
     if (name.empty() || name.size() > 80) return false;
-    PWSTR local = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)) || !local) return false;
-    folder = std::wstring(local) + L"\\Lume\\shell-items";
-    CoTaskMemFree(local);
+    folder = ShellShortcutFolder();
+    if (folder.empty()) return false;
     file = folder + L"\\" + name + L".lnk";
     return true;
 }
@@ -538,10 +593,18 @@ bool ShellShortcut::Save() const {
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&link))) || !link) return false;
     struct ReleaseLink { IShellLinkW* value; ~ReleaseLink() { value->Release(); } } releaseLink{link};
     IPersistFile* persist = nullptr;
-    if (FAILED(link->SetIDList(id)) || FAILED(link->QueryInterface(IID_PPV_ARGS(&persist))) || !persist) return false;
-    const HRESULT saved = persist->Save(file.c_str(), TRUE);
-    persist->Release();
-    return SUCCEEDED(saved);
+    if (FAILED(link->QueryInterface(IID_PPV_ARGS(&persist))) || !persist) return false;
+    struct ReleasePersist { IPersistFile* value; ~ReleasePersist() { value->Release(); } } releasePersist{persist};
+    if (SUCCEEDED(persist->Load(file.c_str(), STGM_READ))) {
+        PIDLIST_ABSOLUTE existing = nullptr;
+        const bool matches = SUCCEEDED(link->GetIDList(&existing)) && existing && ILIsEqual(existing, id);
+        CoTaskMemFree(existing);
+        if (matches) return true;
+        // A localized display name is not unique. Never retarget a link
+        // that may already be referenced by another collection or Dock.
+        return false;
+    }
+    return SUCCEEDED(link->SetIDList(id)) && SUCCEEDED(persist->Save(file.c_str(), TRUE));
 }
 }
 
@@ -551,5 +614,20 @@ std::optional<std::string> ShellLocationShortcut(const std::wstring& parsingName
     std::vector<std::string> out;
     if (!Utf8Path(shortcut.file.c_str(), shortcut.file.size(), &out) || out.empty()) return std::nullopt;
     return out.front();
+}
+
+bool IsManagedShellLocationShortcut(const std::string& path) {
+    if (path.size() < 5 || path.size() > kMaxPath * 4 || _stricmp(path.c_str() + path.size() - 4, ".lnk") != 0)
+        return false;
+    const int bytes = static_cast<int>(path.size());
+    const int units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), bytes, nullptr, 0);
+    if (units <= 0) return false;
+    std::wstring wide(static_cast<std::size_t>(units), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), bytes, wide.data(), units) != units) return false;
+    const auto folder = ShellShortcutFolder();
+    const auto separator = wide.find_last_of(L"\\/");
+    return !folder.empty() && separator == folder.size() &&
+        CompareStringOrdinal(wide.data(), static_cast<int>(separator), folder.data(),
+            static_cast<int>(folder.size()), TRUE) == CSTR_EQUAL;
 }
 }

@@ -4,6 +4,8 @@
 #include "apps/shell/notes_session.h"
 #include "platform/windows/local_settings_file_store.h"
 #include "platform/windows/material/material_api.h"
+#include "platform/windows/lume_window_ids.h"
+#include "platform/windows/notes/notes_page_window.h"
 #include "vendor/nlohmann/json.hpp"
 #include <objbase.h>
 #include <algorithm>
@@ -133,6 +135,54 @@ HWND FindMaterialSurface(HWND owner) {
         return TRUE;
     }, reinterpret_cast<LPARAM>(&context));
     return context.found;
+}
+HWND FindAcrylicSurface(HWND owner) {
+    struct Context { HWND owner, found = nullptr; } context{owner};
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND window, LPARAM value) -> BOOL {
+        auto &data = *reinterpret_cast<Context *>(value);
+        if (GetPropW(window, lume::window_ids::DesktopCompanionOwnerProp) == data.owner) {
+            data.found = window;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&context));
+    return context.found;
+}
+void ExerciseAcrylic(const std::filesystem::path &output) {
+    using namespace lume::platform::windows;
+    const auto instance = GetModuleHandleW(nullptr);
+    NotesPageWindow page;
+    NotesPageOptions options;
+    options.noteId = "n-acrylic-preview";
+    options.preferences = lume::widget::Defaults(lume::notes::DesktopLimits);
+    options.preferences.acrylic = true;
+    bool ready = false;
+    Require(page.Open(instance, [&](const std::wstring &message) {
+        if (message.find(L"\"scope\":\"notes\"") != std::wstring::npos) ready = true;
+    }, {}, (output / L"webview").wstring(), options), "acrylic sticky note opens");
+    const auto window = page.Handle();
+    HWND material = nullptr;
+    for (int i = 0; i < 80 && !(material && IsWindowVisible(material) && ready); ++i) {
+        Pump(100);
+        material = FindAcrylicSurface(window);
+    }
+    Require(ready, "notes WebView delivered its actual page query");
+    Require(material && IsWindowVisible(material) && GetWindow(window, GW_HWNDNEXT) == material,
+        "acrylic is visible directly behind the notes WebView");
+    RECT foreground{}, backdrop{};
+    GetWindowRect(window, &foreground);
+    GetWindowRect(material, &backdrop);
+    Require(EqualRect(&foreground, &backdrop), "acrylic fits the notes content");
+    Require(!FindMaterialSurface(window) && !GetModuleHandleW(L"LumeGlass.dll"), "acrylic opens without glass capture");
+    SetWindowPos(window, nullptr, foreground.left + 10, foreground.top + 10,
+        foreground.right - foreground.left + 20, foreground.bottom - foreground.top + 10, SWP_NOZORDER | SWP_NOACTIVATE);
+    Pump(300);
+    GetWindowRect(window, &foreground);
+    GetWindowRect(material, &backdrop);
+    Require(EqualRect(&foreground, &backdrop), "acrylic follows the note when dragged and resized");
+    page.Close();
+    Require(!IsWindow(material), "closing the notes WebView removes its acrylic backdrop");
+    std::cout << "PASS acrylic notes WebView, layered backdrop, no capture, live bounds and teardown\n";
 }
 HWND FindNotesWindow() {
     HWND found = nullptr;
@@ -271,14 +321,21 @@ void ExerciseNativeInteraction(HWND window, bool resize) {
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
-    Require(argc == 2 || (argc == 3 && std::wstring(argv[2]) == L"--fallback"), "output directory [--fallback]");
-    const bool fallback = argc == 3;
+    const auto mode = argc == 3 ? std::wstring_view(argv[2]) : std::wstring_view{};
+    Require((argc == 2) || (argc == 3 && (mode == L"--fallback" || mode == L"--acrylic")),
+        "output directory [--fallback|--acrylic]");
+    const bool fallback = mode == L"--fallback";
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     Require(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "COM");
     const std::filesystem::path output(argv[1]);
     std::filesystem::create_directories(output);
     const auto data = output / L"data";
     std::filesystem::create_directories(data);
+    if (mode == L"--acrylic") {
+        ExerciseAcrylic(output);
+        CoUninitialize();
+        return 0;
+    }
     const auto notesFile = (data / L"notes.json").u8string();
     {
         std::ofstream sample(data / L"notes.json", std::ios::binary);

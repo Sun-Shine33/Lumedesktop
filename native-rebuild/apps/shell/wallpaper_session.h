@@ -1,10 +1,12 @@
 #pragma once
+#include "core/application_settings/application_settings.h"
 #include "core/ui/wallpaper_page_protocol.h"
 #include "core/wallpaper/catalog.h"
 #include <windows.h>
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -17,12 +19,18 @@ struct WallpaperCoverageWindow {
     RECT bounds{};
     bool desktop=false;
     bool shellOverlay=false;
+    bool maximized=false;
 };
 bool WallpaperDisplayCovered(const RECT& display,const std::vector<WallpaperCoverageWindow>& windows,
                              bool desktopForeground=false);
+bool WallpaperDisplayGridCovered(const RECT& display,const std::vector<WallpaperCoverageWindow>& windows,
+                                 bool desktopForeground=false);
+bool WallpaperForegroundWindowIntersectsDisplay(const RECT& window,const RECT& display);
 // Read-only native window enumeration shared by production and explicit
 // fullscreen fixtures; does not move windows or alter input/desktop state.
 bool WallpaperDisplayCoveredNative(const RECT& display);
+bool WallpaperDisplayGridCoveredNative(const RECT& display);
+bool WallpaperFullscreenWindowNative(const RECT& display,bool foregroundOnly);
 // True while a normal external application owns the foreground; desktop and
 // recognized Windows shell overlays are deliberately excluded.
 bool WallpaperExternalApplicationForegroundNative(HWND activeWindow);
@@ -34,7 +42,9 @@ struct WallpaperSessionOptions {
     std::wstring executable;
     bool verification=false;
     HWND verificationParent=nullptr;
-    // Supply the restored AppSettings value before Restore starts any player.
+    // Supply the restored playback policy before Restore starts any player.
+    application_settings::Preferences::PerformanceSettings performanceSettings;
+    // Legacy verification compatibility. Runtime policy uses performanceSettings.
     bool balancedMode=false;
     // UI-thread notification after an official download is successfully registered.
     std::function<void(std::string id,std::string sourceUrl)> downloadCompleted;
@@ -47,7 +57,10 @@ struct WallpaperSessionOptions {
     std::function<bool(std::uint64_t display)> verificationFullscreen;
     // Isolated playback tests only; ignored without an owned verification parent.
     std::function<bool()> verificationForegroundApplication;
-    // Scales only recovery/parking intervals in isolated tests, never player IPC.
+    // Optional per-display foreground policy for multi-monitor playback tests.
+    // When absent, the legacy callback applies to every display.
+    std::function<bool(std::uint64_t display)> verificationForegroundApplicationOnDisplay;
+    // Scales recovery intervals in isolated tests, never player IPC.
     unsigned verificationRecoveryMilliseconds=0;
     // Explicit isolated diagnostics fixture, ignored without an owned parent.
     std::string verificationResourceHistoryDirectory;
@@ -55,6 +68,8 @@ struct WallpaperSessionOptions {
     // Isolated catalog fixtures can pause between the video and image lists.
     std::function<lume::wallpaper::CatalogResult(const std::atomic<bool>&,
         const std::function<void(const lume::wallpaper::CatalogResult&)>&)> verificationCatalogFetch;
+    // Isolated cleanup fixtures supply Windows' wallpaper references without changing them.
+    std::function<std::optional<std::vector<std::wstring>>()> verificationSystemWallpaperPaths;
 };
 class WallpaperSession final {
 public:
@@ -70,6 +85,7 @@ public:
     // waits for bounded IPC/rollback.
     // False guarantees that this request cannot change the mode later.
     void SetGameIdle(bool idle);  // UI thread, transient across all displays
+    bool SetPerformanceSettings(const application_settings::Preferences::PerformanceSettings& settings);
     bool SetBalancedMode(bool enabled);
     void HandlePage(const ui::WallpaperPageCommand&,HWND owner=nullptr);
     // Batch-local path deduplication, at most 32 successful imports, first error retained.

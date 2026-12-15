@@ -14,8 +14,12 @@ const controller=mountApplicationSettings(host,{bridge,onBack:()=>backs++,onLang
   languages.push(language);titlebar.setLanguage(language);
 }});
 const find=selector=>{const e=host.querySelector(selector);assert.ok(e,selector);return e;};
+const defaultPerformanceSettings={fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',
+  powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,
+  displayPausePolicy:'per-display',algorithm:'grid'};
+const performanceSettings=(fields={})=>({...defaultPerformanceSettings,...fields});
 const snapshot=(revision,fields={})=>({version:1,type:'app-settings-state',revision,language:'zh-CN',uiTheme:'dark-violet',
-  balancedMode:true,autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0},...fields});
+  performanceSettings:performanceSettings(),autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0},...fields});
 const change=(selector,value)=>{
   const e=find(selector);
   if(e.type==='checkbox')e.checked=value;else e.value=value;
@@ -29,51 +33,56 @@ try {
   assert.deepEqual([...host.querySelectorAll('button[data-settings-section]')].map(e=>e.dataset.settingsSection),
     ['general','user','support','about'],'开机启动不再占用独立导航项');
   assert.equal(host.firstElementChild.dataset.settingsSection,'general');
-  assert.equal(find('[data-setting="balancedMode"]').checked,true);
-  assert.equal(find('[data-setting="balancedMode"]').disabled,true,'初次确认前不允许保存');
   assert.equal(find('[data-setting="autostart"]').checked,true,'新用户自启默认展示开启');
   assert.equal(find('[data-setting="autostart"]').disabled,true,'真实系统确认前不能操作自启');
+  controller.show('performance');
+  const root=host.firstElementChild,fullscreenBehavior=find('[data-performance-setting="fullscreenBehavior"]');
+  assert.equal(fullscreenBehavior.value,'pause');
+  assert.equal(fullscreenBehavior.disabled,true,'初次确认前不允许保存');
   controller.handleMessage(snapshot(5));
+  assert.equal(fullscreenBehavior.disabled,false);
   assert.equal(find('[data-setting="autostart"]').checked,false,'已有关闭快照覆盖新用户默认展示');
   assert.equal(controller.handleMessage({type:'wallpaper-state',revision:99}),false);
-  const root=host.firstElementChild,balanced=find('[data-setting="balancedMode"]');
-  balanced.focus();
-  change('[data-setting="balancedMode"]',false);
-  assert.deepEqual(commands.at(-1),['balancedMode',{value:false}]);
-  assert.equal(balanced.checked,false);
+  fullscreenBehavior.focus();
+  change('[data-performance-setting="fullscreenBehavior"]','ignore');
+  assert.deepEqual(commands.at(-1),['performanceSettings',{value:performanceSettings({fullscreenBehavior:'ignore'})}]);
+  assert.equal(fullscreenBehavior.value,'ignore');
   controller.handleMessage(snapshot(5));
-  assert.equal(balanced.checked,false,'同 revision 不能结束 pending');
-  controller.handleMessage(snapshot(6,{busy:true,balancedMode:false}));
-  assert.equal(balanced.checked,false);
-  controller.handleMessage(snapshot(7,{error:'preferences-save',balancedMode:true}));
-  assert.equal(balanced.checked,true,'失败清除 pending，回到 native 快照中的已确认开关');
-  assert.equal(document.activeElement,balanced);
+  assert.equal(fullscreenBehavior.value,'ignore','同 revision 不能结束 pending');
+  controller.handleMessage(snapshot(6,{busy:true,performanceSettings:performanceSettings({fullscreenBehavior:'ignore'})}));
+  assert.equal(fullscreenBehavior.value,'ignore');
+  controller.handleMessage(snapshot(7,{error:'preferences-save',performanceSettings:performanceSettings()}));
+  assert.equal(fullscreenBehavior.value,'pause','失败清除 pending，回到 native 快照中的已确认策略');
+  assert.equal(document.activeElement,fullscreenBehavior);
   assert.equal(host.firstElementChild,root);
-  assert.equal(find('[data-setting="balancedMode"]'),balanced);
+  assert.equal(find('[data-performance-setting="fullscreenBehavior"]'),fullscreenBehavior);
   assert.match(find('[data-settings-message]').textContent,/保存失败/);
-  change('[data-setting="balancedMode"]',false);
-  controller.handleMessage(snapshot(8,{balancedMode:false}));
-  assert.equal(balanced.checked,false);
+  change('[data-performance-setting="fullscreenBehavior"]','ignore');
+  controller.handleMessage(snapshot(8,{performanceSettings:performanceSettings({fullscreenBehavior:'ignore'})}));
+  assert.equal(fullscreenBehavior.value,'ignore');
+  controller.show('general');
   assert.equal(find('[data-setting="language"]').closest('.application-settings__field').nextElementSibling
     .querySelector('[data-setting="autostart"]')!==null,true,'开机启动紧接语言设置');
   assert.equal(host.querySelector('[data-setting="uiTheme"], [data-settings-text="uiTheme"]'),null);
-  assert.equal(controller.handleMessage(snapshot(9,{uiTheme:'light-blue',balancedMode:false})),true);
-  assert.equal(balanced.checked,false,'已保存云白的用户继续读取其他通用设置');
+  assert.equal(controller.handleMessage(snapshot(9,{uiTheme:'light-blue'})),true);
   assert.equal(host.querySelector('[data-support-note]'),null,'problem feedback keeps actions but removes the optional note field');
   const autostart=change('[data-setting="autostart"]',true);
   assert.deepEqual(commands.at(-1),['autostart',{value:true}]);
-  controller.handleMessage(snapshot(10,{error:'startup-write',autostart:false,balancedMode:false}));
+  controller.handleMessage(snapshot(10,{error:'startup-write',autostart:false,
+    performanceSettings:performanceSettings({fullscreenBehavior:'ignore'})}));
   assert.equal(autostart.checked,false);
   controller.show('general');
   change('[data-setting="language"]','en');
   assert.deepEqual(commands.at(-1),['language',{value:'en'}]);
   assert.equal(find('[data-settings-heading]').textContent,'General');
   assert.equal(document.querySelector('[data-titlebar-settings]').title,'Settings');
-  controller.handleMessage(snapshot(11,{language:'zh-CN',balancedMode:false,error:'preferences-save'}));
+  controller.handleMessage(snapshot(11,{language:'zh-CN',
+    performanceSettings:performanceSettings({fullscreenBehavior:'ignore'}),error:'preferences-save'}));
   assert.equal(find('[data-settings-heading]').textContent,'通用');
   assert.equal(document.querySelector('[data-titlebar-settings]').title,'设置');
   change('[data-setting="language"]','en');
-  controller.handleMessage(snapshot(12,{language:'en',balancedMode:false}));
+  controller.handleMessage(snapshot(12,{language:'en',
+    performanceSettings:performanceSettings({fullscreenBehavior:'ignore'})}));
   assert.equal(find('[data-settings-heading]').textContent,'General');
   assert.deepEqual(languages.slice(-3),['en','zh-CN','en']);
   change('[data-setting="language"]','zh-TW');
@@ -133,25 +142,27 @@ try {
   assert.deepEqual(commands.at(-1),['diagnostic-report','open-help','']);
   controller.show('general');
   sent=false;
-  change('[data-setting="balancedMode"]',false);
-  assert.equal(balanced.checked,true);
+  controller.show('performance');
+  change('[data-performance-setting="fullscreenBehavior"]','pause');
+  assert.equal(fullscreenBehavior.value,'ignore');
   assert.match(find('[data-settings-message]').textContent,/宿主未连接/);
   const count=commands.length;
   controller.dispose();titlebar.dispose();
   assert.equal(controller.handleMessage(snapshot(30)),false);
   controller.show('general');
   assert.equal(host.children.length,0);
-  balanced.dispatchEvent(new Event('change',{bubbles:true}));
+  fullscreenBehavior.dispatchEvent(new Event('change',{bubbles:true}));
   assert.equal(commands.length,count);
   const recovered=mountApplicationSettings(host,{bridge});
-  recovered.handleMessage(snapshot(40,{language:'en',balancedMode:false,autostart:true,error:'balanced-runtime'}));
+  recovered.handleMessage(snapshot(40,{language:'en',performanceSettings:performanceSettings({fullscreenBehavior:'ignore'}),autostart:true,error:'performance-runtime'}));
   assert.equal(find('[data-settings-heading]').textContent,'General','初次带错误快照仍包含已确认的语言');
-  assert.equal(find('[data-setting="balancedMode"]').checked,false);
+  recovered.show('performance');
+  assert.equal(find('[data-performance-setting="fullscreenBehavior"]').value,'ignore');
   assert.equal(find('[data-setting="autostart"]').checked,true);
-  assert.match(find('[data-settings-message]').textContent,/wallpaper.*policy/i);
+  assert.match(find('[data-settings-message]').textContent,/performance settings/i);
   for(const [index,[error,pattern]] of [
     ['preferences-save',/保存失败/],['preferences-read',/读取失败/],
-    ['autostart-write',/开机启动.*失败/],['balanced-runtime',/壁纸.*失败/],
+    ['autostart-write',/开机启动.*失败/],['performance-runtime',/壁纸.*失败/],
     ['update-disabled',/不支持.*下载.*安装/],['update-incompatible',/不兼容/],
     ['update-tls',/验证/],['update-timeout',/超时/],
     ['preferences-load',/读取失败/],['startup-read',/开机启动.*失败/],['startup-write',/开机启动.*失败/],

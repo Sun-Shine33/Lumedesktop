@@ -32,7 +32,7 @@ int wmain(int argc, wchar_t** argv) {
             appearance.material = material;
             appearance.scale = scale;
             Cell cell;
-            if (!renderer.Render(style, appearance, time, dpi, cell.bitmap, true)) return 5;
+            if (!renderer.Render(style, appearance, time, dpi, cell.bitmap)) return 5;
             cells.push_back(std::move(cell));
         }
     }

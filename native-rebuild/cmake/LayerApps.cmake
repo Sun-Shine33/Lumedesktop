@@ -57,7 +57,7 @@ endif()
 add_executable(LumeMusicHost WIN32 apps/music-host/main.cpp platform/windows/lume_app.rc)
 
 add_executable(LumeSetupShutdown WIN32 apps/setup-shutdown/main.cpp platform/windows/lume_app.rc)
-target_link_libraries(LumeSetupShutdown PRIVATE lume-installer-shutdown shell32)
+target_link_libraries(LumeSetupShutdown PRIVATE lume-installer-shutdown lume-music-accounts shell32)
 if(MINGW)
   target_link_options(LumeSetupShutdown PRIVATE -static)
 endif()
@@ -99,7 +99,7 @@ add_dependencies(lume-ui-integrity lume-ui-assets)
 add_dependencies(LumeShell LumeMinimizeHost)
 add_custom_target(lume-taskbar-assets ALL
   COMMAND ${CMAKE_COMMAND}
-    -DTASKBAR_SOURCE=${CMAKE_CURRENT_SOURCE_DIR}/vendor/taskbar-runtime/2026.1
+    "-DTASKBAR_SOURCE=${lume_taskbar_source}"
     -DTASKBAR_DESTINATION=${CMAKE_BINARY_DIR}/taskbar-runtime
     -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageTaskbar.cmake)
 add_dependencies(LumeShell lume-taskbar-assets)

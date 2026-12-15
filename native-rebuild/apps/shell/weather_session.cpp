@@ -84,7 +84,7 @@ struct WeatherSession::Impl {
             loaded.state==widget::LoadState::Failed?"failed":"fresh";
         nlohmann::json value{
             {"version",1},{"type","weather-state"},{"enabled",prefs.window.enabled},{"running",Running()},
-            {"locked",prefs.window.locked},{"material",prefs.window.transparent?"none":prefs.window.frosted?"frosted-glass":"liquid-glass"},
+            {"locked",prefs.window.locked},{"material",prefs.window.transparent?"none":prefs.window.acrylic?"acrylic":prefs.window.frosted?"frosted-glass":"liquid-glass"},
             {"materialStatus",status},{"loadStatus",load},{"error",error},{"city",prefs.city},{"style",std::to_string(prefs.style)},
             {"width",prefs.window.width},{"height",prefs.window.height},{"result",applied?"applied":"snapshot"},{"saved",saved},
             {"loading",reading.loading},{"weatherError",DataError(reading.error)},{"cacheWriteFailed",reading.cacheWriteFailed},
@@ -95,6 +95,7 @@ struct WeatherSession::Impl {
             value["source"]=data.source==weather::Source::Qweather?"qweather":"met-norway";
             value["fetchedAt"]=data.updatedAt;value["sourceUpdatedAt"]=data.sourceUpdatedAt;
             value["validAt"]=data.validAt;value["remainingDay"]=data.remainingDay;
+            if(data.approximateLocation)value["approximateLocation"]=true;
         }
         return WeatherText(value.dump());
     }
@@ -173,12 +174,6 @@ struct WeatherSession::Impl {
     }
     void Refresh(){
         if(stopped||applying||(!window.Handle()&&!sharedConsumer))return;
-        // The old city selector is no longer exposed. An explicit refresh is
-        // also the escape from a saved fixed city, without resetting appearance.
-        if(prefs.city!="auto"){
-            auto next=prefs;next.city="auto";
-            if(!Apply(std::move(next))){if(notify)notify(State(),true);return;}
-        }
         // Also permits recovery if backend construction failed asynchronously.
         if(!worker.Running()&&!worker.Start(runtimeCity))return;
         worker.Refresh();reading=worker.Latest();tooltip.Update(reading);window.Paint();
@@ -193,14 +188,28 @@ struct WeatherSession::Impl {
             ShellExecuteW(nullptr,L"open",L"ms-settings:privacy-location",nullptr,nullptr,SW_SHOWNORMAL);
             return State();
         }
+        if(command>=ui::PageCommand::WeatherScaleFirst&&command<=ui::PageCommand::WeatherScaleLast){
+            const int percent=widget::MinScalePercent+static_cast<int>(command)-static_cast<int>(ui::PageCommand::WeatherScaleFirst);
+            auto next=prefs;
+            next.window=widget::Scaled(next.window,percent,weather::WindowLimits.defaultWidth,weather::WindowLimits);
+            const bool saved=Apply(std::move(next));
+            if(saved&&window.Handle())window.Paint();
+            return State(true,saved);
+        }
         auto next=prefs;
         using ui::PageCommand;
-        switch(command){
+        if(command>=PageCommand::WeatherSearchCityFirst&&command<=PageCommand::WeatherSearchCityLast){
+            const auto index=static_cast<int>(command)-static_cast<int>(PageCommand::WeatherSearchCityFirst);
+            auto city=weather::SearchCityId(static_cast<std::size_t>(index));
+            if(!city)return {};
+            next.city=std::move(*city);
+        }else switch(command){
             case PageCommand::WeatherEnable:next.window.enabled=true;break;
             case PageCommand::WeatherDisable:next.window.enabled=false;break;
-            case PageCommand::WeatherLiquidGlass:next.window.frosted=false;next.window.transparent=false;break;
-            case PageCommand::WeatherFrostedGlass:next.window.frosted=true;next.window.transparent=false;break;
-            case PageCommand::WeatherMaterialNone:next.window.frosted=false;next.window.transparent=true;break;
+            case PageCommand::WeatherLiquidGlass:next.window.acrylic=false;next.window.frosted=false;next.window.transparent=false;break;
+            case PageCommand::WeatherFrostedGlass:next.window.acrylic=false;next.window.frosted=true;next.window.transparent=false;break;
+            case PageCommand::WeatherAcrylic:next.window.acrylic=true;next.window.frosted=false;next.window.transparent=false;break;
+            case PageCommand::WeatherMaterialNone:next.window.acrylic=false;next.window.frosted=false;next.window.transparent=true;break;
             case PageCommand::WeatherReset:next=weather::Preferences{};next.window.enabled=prefs.window.enabled;break;
             case PageCommand::WeatherCityAuto:next.city="auto";break;
             case PageCommand::WeatherCityBeijing:next.city="beijing";break;
@@ -211,6 +220,7 @@ struct WeatherSession::Impl {
             case PageCommand::WeatherCityChengdu:next.city="chengdu";break;
             case PageCommand::WeatherCityWuhan:next.city="wuhan";break;
             case PageCommand::WeatherCityNanjing:next.city="nanjing";break;
+            case PageCommand::WeatherCityZhengzhou:next.city="zhengzhou";break;
             case PageCommand::WeatherStyle1:next.style=1;break;
             case PageCommand::WeatherStyle2:next.style=2;break;
             case PageCommand::WeatherStyle3:next.style=3;break;
@@ -222,10 +232,15 @@ struct WeatherSession::Impl {
     // The right-click menu also lists the four styles, as the settings page does.
     WidgetWindowPorts WithMenu(WidgetWindowPorts ports){
         ports.menu=[this](HWND owner,POINT point,const widget::Preferences& appearance){
-            return LumeWidgetMenu::ShowWeather(owner,point,prefs.style,appearance.frosted,appearance.locked,create?L"新建天气":nullptr,appearance.transparent);
+            return LumeWidgetMenu::ShowWeather(owner,point,prefs.style,appearance.frosted,appearance.locked,create?L"新建天气":nullptr,appearance.transparent,true,appearance.acrylic,prefs.city);
         };
         ports.command=[this](UINT command,const widget::Preferences&){
-            if(stopped||applying||command<LumeWidgetMenu::WeatherStyleCommand||command>LumeWidgetMenu::WeatherStyleCommand+3)return;
+            if(stopped||applying)return;
+            if(const auto city=LumeWidgetMenu::WeatherLocationFromCommand(command)){
+                auto next=prefs;next.city=*city;
+                const bool ok=Apply(std::move(next));if(ok&&window.Handle())window.Paint();if(notify)notify(State(ok,ok),!ok);return;
+            }
+            if(command<LumeWidgetMenu::WeatherStyleCommand||command>LumeWidgetMenu::WeatherStyleCommand+3)return;
             auto next=prefs;next.style=static_cast<int>(command-LumeWidgetMenu::WeatherStyleCommand)+1;
             const bool ok=Apply(std::move(next));if(ok&&window.Handle())window.Paint();if(notify)notify(State(),!ok);
         };
@@ -235,9 +250,9 @@ struct WeatherSession::Impl {
         if(stopped||applying)return;
         if(action==WidgetAction::Create){if(const auto another=create)another();return;}
         const auto request=materialSelection;
-        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent)){
+        if(request&&(action==WidgetAction::Liquid||action==WidgetAction::Frosted||action==WidgetAction::Transparent||action==WidgetAction::Acrylic)){
             request(action==WidgetAction::Transparent?ui::PageCommand::WeatherMaterialNone:
-                action==WidgetAction::Liquid?ui::PageCommand::WeatherLiquidGlass:ui::PageCommand::WeatherFrostedGlass,window.Handle());return;
+                action==WidgetAction::Liquid?ui::PageCommand::WeatherLiquidGlass:action==WidgetAction::Acrylic?ui::PageCommand::WeatherAcrylic:ui::PageCommand::WeatherFrostedGlass,window.Handle());return;
         }
         if(action==WidgetAction::Settings){if(openSettings)openSettings();return;}
         if(action==WidgetAction::Refresh){Refresh();return;}
@@ -245,9 +260,10 @@ struct WeatherSession::Impl {
         switch(action){
             case WidgetAction::Close:next.window.enabled=false;break;
             case WidgetAction::Lock:next.window.locked=!next.window.locked;break;
-            case WidgetAction::Liquid:next.window.frosted=false;next.window.transparent=false;break;
-            case WidgetAction::Frosted:next.window.frosted=true;next.window.transparent=false;break;
-            case WidgetAction::Transparent:next.window.frosted=false;next.window.transparent=true;break;
+            case WidgetAction::Liquid:next.window.acrylic=false;next.window.frosted=false;next.window.transparent=false;break;
+            case WidgetAction::Frosted:next.window.acrylic=false;next.window.frosted=true;next.window.transparent=false;break;
+            case WidgetAction::Acrylic:next.window.acrylic=true;next.window.frosted=false;next.window.transparent=false;break;
+            case WidgetAction::Transparent:next.window.acrylic=false;next.window.frosted=false;next.window.transparent=true;break;
             case WidgetAction::Solid:return;
             case WidgetAction::Reset:next=weather::Preferences{};next.window.enabled=prefs.window.enabled;break;
             case WidgetAction::Bounds:next.window=bounds;break;

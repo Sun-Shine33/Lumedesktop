@@ -80,13 +80,19 @@ HttpResponse Backend::Send(HttpRequest request, const Cancellation& cancel, cons
         const auto offset = response.date - clock_();
         skew_ = offset > 30 || offset < -30 ? offset : 0;
     }
-    if (response.status == 401 && !exchanging_ && SignedIn() && !request.bearer.empty() &&
-        request.bearer == access_ && (request.target == Target::Device || request.target == Target::ProfileRead ||
-        request.target == Target::WallpaperStats || request.target == Target::WallpaperLike || request.target == Target::WallpaperGrant)) {
+    const auto rejected = [&] {
+        return response.status == 401 && !request.bearer.empty() && request.bearer == access_;
+    };
+    if (rejected()) revalidateAccess_ = true;
+    if (rejected() && !exchanging_ && SignedIn() &&
+        (request.target == Target::Device || request.target == Target::ProfileRead ||
+         request.target == Target::WallpaperStats || request.target == Target::WallpaperLike || request.target == Target::WallpaperGrant)) {
         // Access tokens can expire earlier than their advertised lifetime. Try
-        // one verified refresh before treating a protected API's 401 as logout.
+        // one verified refresh. A second 401 fails the operation and requires
+        // revalidation before the next protected action, not a credential erase.
         Refresh(accountCancellation ? *accountCancellation : cancel);
         cancel.Check();request.bearer=access_;response=http_->Send(request,cancel);cancel.Check();
+        if (rejected()) revalidateAccess_ = true;
     }
     if (response.body.size() > request.maxResponse) throw Failure(Error::InvalidResponse);
     const auto error = MapHttpError(response.status, response.body, request.target);
@@ -122,11 +128,11 @@ void Backend::Reset() {
         std::fill(credentials_->refreshToken.begin(), credentials_->refreshToken.end(), '\0');
         std::fill(credentials_->nonce.begin(), credentials_->nonce.end(), '\0');
     }
-    credentials_.reset(); profile_.reset(); expires_ = 0;
+    credentials_.reset(); profile_.reset(); expires_ = 0; revalidateAccess_ = false;
 }
 void Backend::Logout() { Reset(); store_->Clear(); }
-void Backend::FailureCleanup(Error error) {
-    if (error == Error::AuthRequired || error == Error::DeviceInactive || error == Error::InvalidToken ||
+void Backend::FailureCleanup(Error error, bool refreshGrant) {
+    if ((refreshGrant && error == Error::AuthRequired) || error == Error::DeviceInactive || error == Error::InvalidToken ||
         error == Error::TokenExpired || error == Error::CredentialCorrupt || error == Error::Storage) {
         Reset();
         try { store_->Clear(); } catch (...) { throw Failure(Error::Storage); }
@@ -167,9 +173,10 @@ Profile Backend::Exchange(std::string body, const Grant* grant, const Credential
     }
     if (retained) {
         // R0 may already be revoked. Commit the validated private rotation before
-        // any ancillary request; leave the last confirmed public profile unchanged.
+        // any ancillary request. Do not expose or use its access token until
+        // userinfo, device and account identity have all been checked.
         Save(next, cancel);
-        access_ = access; credentials_ = next; expires_ = expiry;
+        credentials_ = next; revalidateAccess_ = true;
     }
     const auto userinfo = SendJson(Request(Target::Userinfo, "GET", std::string(Issuer) + "/api/userinfo", access), cancel);
     if (Text(userinfo, "sub", 512) != next.subject) throw Failure(Error::InvalidToken);
@@ -179,6 +186,7 @@ Profile Backend::Exchange(std::string body, const Grant* grant, const Credential
     if (!retained) { cancel.Check(); Save(next, cancel); }
     cancel.Check();
     access_ = std::move(access); credentials_ = std::move(next); expires_ = expiry; profile_ = profile;
+    revalidateAccess_ = false;
     return profile;
 }
 Profile Backend::Login(const Grant& grant, const Cancellation& cancel) {
@@ -196,7 +204,7 @@ std::optional<Profile> Backend::Restore(const Cancellation& cancel) {
         if (!saved) { Reset(); return {}; }
         return Exchange("grant_type=refresh_token&client_id=" + std::string(ClientId) +
             "&refresh_token=" + UrlEncode(saved->refreshToken), nullptr, &*saved, cancel);
-    } catch (const Failure& e) { FailureCleanup(e.code); throw; }
+    } catch (const Failure& e) { FailureCleanup(e.code, true); throw; }
 }
 Profile Backend::Refresh(const Cancellation& cancel) {
     if (!SignedIn()) throw Failure(Error::AuthRequired);
@@ -204,12 +212,14 @@ Profile Backend::Refresh(const Cancellation& cancel) {
         const auto retained = *credentials_;
         return Exchange("grant_type=refresh_token&client_id=" + std::string(ClientId) +
             "&refresh_token=" + UrlEncode(retained.refreshToken), nullptr, &retained, cancel);
-    } catch (const Failure& e) { FailureCleanup(e.code); throw; }
+    } catch (const Failure& e) { FailureCleanup(e.code, true); throw; }
 }
-void Backend::EnsureAccess(const Cancellation& cancel) {
+bool Backend::EnsureAccess(const Cancellation& cancel) {
     if (!SignedIn()) throw Failure(Error::AuthRequired);
-    if (Now() + 60 >= expires_) Refresh(cancel);
+    const bool refresh = revalidateAccess_ || Now() + 60 >= expires_;
+    if (refresh) Refresh(cancel);
     cancel.Check();
+    return refresh;
 }
 void Backend::Device(std::string_view access, bool registration, const Cancellation& cancel) {
     auto request = Request(Target::Device, registration ? "POST" : "GET", std::string(AccountOrigin) + "/api/devices/session",
@@ -221,10 +231,12 @@ void Backend::Device(std::string_view access, bool registration, const Cancellat
     if (!j["active"].get<bool>()) throw Failure(Error::DeviceInactive);
 }
 void Backend::CheckDevice(const Cancellation& cancel) {
-    try { EnsureAccess(cancel); Device(access_, false, cancel); }
+    try { if (!EnsureAccess(cancel)) Device(access_, false, cancel); }
     catch (const Failure& e) { FailureCleanup(e.code); throw; }
 }
-Backend::Record Backend::GetAccount(std::string_view access, std::string_view subject, const Cancellation& cancel) {
+// Send can refresh and replace credentials_; keep the expected subject alive
+// across that request, including across the protected API's one retry.
+Backend::Record Backend::GetAccount(std::string_view access, std::string subject, const Cancellation& cancel) {
     const auto j = SendJson(Request(Target::ProfileRead, "GET", std::string(Issuer) + "/api/get-account", access), cancel);
     if (j.value("status", "") != "ok" || !j.contains("data") || !j["data"].is_object()) throw Failure(Error::InvalidResponse);
     const auto& data = j["data"];
@@ -286,7 +298,7 @@ void Backend::UpdateColumn(const Record& record, const char* column, const std::
 Profile Backend::UpdateName(std::string_view value, const Cancellation& cancel) {
     auto name = NormalizeName(value);
     try {
-        EnsureAccess(cancel); Device(access_, false, cancel);
+        if (!EnsureAccess(cancel)) Device(access_, false, cancel);
         auto record = GetAccount(access_, credentials_->subject, cancel);
         UpdateColumn(record, "displayName", name, cancel);
         record = GetAccount(access_, credentials_->subject, cancel);
@@ -299,7 +311,7 @@ Profile Backend::UploadAvatar(Avatar avatar, const Cancellation& cancel) {
     const auto checked = ValidateAvatar(std::move(avatar.bytes));
     if (checked.mime != avatar.mime) throw Failure(Error::InvalidAvatar);
     try {
-        EnsureAccess(cancel); Device(access_, false, cancel);
+        if (!EnsureAccess(cancel)) Device(access_, false, cancel);
         auto record = GetAccount(access_, credentials_->subject, cancel);
         const auto ticket = SendJson(Request(Target::AvatarTicket, "POST", std::string(AccountOrigin) + "/api/avatar/upload-url",
             access_, Json{{"mimeType", checked.mime}, {"size", checked.bytes.size()}}.dump(), "application/json"), cancel);

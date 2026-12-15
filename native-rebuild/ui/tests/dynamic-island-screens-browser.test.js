@@ -10,7 +10,7 @@ const island={version:1,type:'dynamicIsland-state',enabled:true,running:true,loc
   expanded:false,focusing:false,finished:false,remaining:0,hideFullscreen:true,topmost:false,
   hover:false,autoHide:true,size:'standard',material:'none',shape:'capsule',leftWidget:0,rightWidget:0,
   screen:1,screens:[1],hoverDelayMs:300,animationSpeed:'normal',bounce:'normal',loadStatus:'loaded',error:'',result:'snapshot',saved:false};
-const settings={version:1,type:'app-settings-state',revision:1,language:'zh-CN',balancedMode:true,
+const settings={version:1,type:'app-settings-state',revision:1,language:'zh-CN',performanceSettings:{fullscreenBehavior:'pause',focusBehavior:'ignore',batteryBehavior:'ignore',powerSaverBehavior:'ignore',remoteDesktopBehavior:'pause',restartAfterLockScreen:false,displayPausePolicy:'per-display',algorithm:'grid'},
   autostart:false,busy:false,error:'',update:{status:'idle',version:'',progress:0}};
 
 function installFixture({island,settings,language}) {
