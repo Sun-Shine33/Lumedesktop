@@ -29,10 +29,119 @@ index b2924dc..c8269f0 100644
                  if(auto* shown=organizer::Find(s,shownId))organizer::Reset(*shown);
                  if(automaticDesktop)organizer::RestoreDesktopCollections(s);});break;
 diff --git a/native-rebuild/core/organizer/desktop_organization.cpp b/native-rebuild/core/organizer/desktop_organization.cpp
-index 01baf3a..8af8e55 100644
+index 01baf3a..a50ca78 100644
 --- a/native-rebuild/core/organizer/desktop_organization.cpp
 +++ b/native-rebuild/core/organizer/desktop_organization.cpp
-@@ -161,7 +161,7 @@ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey
+@@ -17,9 +17,8 @@ State DesktopDefaults(){
+     desktop.bounds=Bounds{0,0,260,680};
+     Collection files;files.id=FilesId;files.title=u8"文件";files.desktopRole=DesktopRole::Files;
+     files.parent=DefaultCollectionId;state.collections.push_back(std::move(files));
+-    Collection fresh;fresh.id=NewEntriesDefaultCollectionId;fresh.title=NewEntriesTitle;
+-    fresh.parent=DefaultCollectionId;state.collections.push_back(std::move(fresh));
+-    state.newEntries.collection=NewEntriesDefaultCollectionId;
++    state.newEntries.enabled=false;
++    state.newEntries.collection.clear();
+     state.newEntries.defaultTabsMerged=true;
+     SyncGroups(state);
+     return state;
+@@ -58,24 +57,36 @@ bool EnsureDesktopCollections(State& state){
+         }
+     }
+     auto& fresh=state.newEntries;
+-    if(fresh.collection.empty()){
+-        auto* inbox=Find(state,NewEntriesDefaultCollectionId);
+-        if(!inbox&&state.collections.size()<MaxCollections){
+-            Collection collection;collection.id=NewEntriesDefaultCollectionId;collection.title=NewEntriesTitle;
+-            if(const auto* desktop=Role(state,DesktopRole::Applications))
+-                if(const auto* host=Host(state,desktop->id))collection.parent=host->id;
+-            state.collections.push_back(std::move(collection));
+-            inbox=&state.collections.back();SyncGroups(state);changed=true;
++    std::vector<std::string> legacyInboxIds;
++    for(const auto& collection:state.collections){
++        if(collection.desktopRole!=DesktopRole::None||collection.id==DefaultCollectionId)continue;
++        const bool isDefaultNew=collection.id==NewEntriesDefaultCollectionId&&collection.title==NewEntriesTitle;
++        const bool isReplacementNew=fresh.replacementCollection&&!fresh.collection.empty()&&
++            collection.id==fresh.collection&&collection.title==NewEntriesFallbackTitle;
++        if(isDefaultNew||isReplacementNew)legacyInboxIds.push_back(collection.id);
++    }
++    for(const auto& legacyId:legacyInboxIds){
++        if(const auto* legacy=Find(state,legacyId)){
++            std::vector<Item> manualItems;
++            for(const auto& item:legacy->items)if(!item.desktop)manualItems.push_back(item);
++            if(!manualItems.empty()){
++                auto* fallback=Role(state,DesktopRole::Files);
++                if(!fallback)fallback=Role(state,DesktopRole::Applications);
++                if(fallback){
++                    for(auto& item:manualItems){
++                        const bool exists=std::any_of(fallback->items.begin(),fallback->items.end(),
++                            [&](const Item& existing){return existing.path==item.path;});
++                        if(!exists)fallback->items.push_back(std::move(item));
++                    }
++                }
++            }
+         }
+-        if(inbox){fresh.collection=inbox->id;changed=true;}
++        if(RemoveCollection(state,legacyId)==Change::Changed)changed=true;
+     }
+-    if(!fresh.replacementCollection&&fresh.collection!=NewEntriesDefaultCollectionId&&
+-        !Find(state,fresh.collection)&&!Find(state,NewEntriesDefaultCollectionId)&&state.collections.size()<MaxCollections){
+-        Collection collection;collection.id=NewEntriesDefaultCollectionId;collection.title=NewEntriesTitle;
+-        if(const auto* desktop=Role(state,DesktopRole::Applications))
+-            if(const auto* host=Host(state,desktop->id))collection.parent=host->id;
+-        state.collections.push_back(std::move(collection));
+-        fresh.collection=NewEntriesDefaultCollectionId;SyncGroups(state);changed=true;
++    if(fresh.enabled||fresh.seeded||!fresh.collection.empty()||fresh.replacementCollection||!fresh.ignored.empty()){
++        fresh.enabled=false;fresh.seeded=false;fresh.collection.clear();
++        fresh.replacementCollection=false;fresh.ignored.clear();
++        changed=true;
+     }
+     if(!fresh.defaultTabsMerged){
+         const auto* desktop=Role(state,DesktopRole::Applications);
+@@ -99,29 +110,6 @@ bool EnsureDesktopCollections(State& state){
+             }
+             changed=true;
+         }
+-        if(!fresh.collection.empty()){
+-            const auto* inbox=Find(state,fresh.collection);
+-            desktop=Role(state,DesktopRole::Applications);
+-            const auto* inboxHost=inbox?Host(state,inbox->id):nullptr;
+-            desktopHost=desktop?Host(state,desktop->id):nullptr;
+-            if(inboxHost&&desktopHost&&inboxHost->id!=desktopHost->id){
+-                const auto sourceId=inboxHost->id,targetId=desktopHost->id;
+-                const auto* active=ActiveTab(state,targetId);
+-                const std::string activeId=active?active->id:targetId;
+-                if(inbox->parent==sourceId||std::any_of(state.collections.begin(),state.collections.end(),[&](const auto& value){
+-                    return value.parent==sourceId;
+-                })){
+-                    const auto bounds=inboxHost->bounds.value_or(Bounds{0,0,420,392});
+-                    DetachTab(state,inbox->id,bounds);
+-                }
+-                const auto* isolatedHost=Host(state,inbox->id);
+-                if(!isolatedHost||isolatedHost->id!=targetId){
+-                    MergeGroup(state,isolatedHost?isolatedHost->id:sourceId,targetId);
+-                    ActivateTab(state,targetId,activeId);
+-                }
+-                changed=true;
+-            }
+-        }
+         fresh.defaultTabsMerged=true;changed=true;
+     }
+     return changed;
+@@ -132,11 +120,11 @@ bool RestoreDesktopCollections(State& state){
+     return EnsureDesktopCollections(state)||retired;
+ }
+ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey& key,const std::string& newCollectionId){
++    (void)newCollectionId;
+     DesktopSync result;if(!source.complete||!key)return result;
+     auto next=state;result.changed=EnsureDesktopCollections(next);
+     auto* applications=Role(next,DesktopRole::Applications);auto* files=Role(next,DesktopRole::Files);
+-    auto& fresh=next.newEntries;
+-    if(!applications&&!files&&!fresh.enabled){
++    if(!applications&&!files){
+         // Both desktop tabs were deleted by the user: nothing is collected.
+         if(result.changed&&Valid(next,key))state=std::move(next);else result.changed=false;
+         return result;
+@@ -161,41 +149,12 @@ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey
          std::vector<std::string> keep;
          for(auto& path:collection->dismissed){
              const auto identity=key(path);
@@ -41,6 +150,84 @@ index 01baf3a..8af8e55 100644
              keep.push_back(std::move(path));
          }
          collection->dismissed=std::move(keep);
+     }
+     for(const auto& identity:dismissed)live.erase(identity);
+-    // New entries (State::newEntries). The first scan with the switch on is
+-    // the starting point; later ones put what is new into its own collection.
+-    const bool collecting=fresh.enabled&&fresh.seeded;
+-    if(fresh.enabled){
+-        // An ignored entry that left the desktop, or was put into a collection
+-        // by the user, is no longer remembered.
+-        std::vector<std::string> keep;
+-        for(auto& path:fresh.ignored){
+-            const auto identity=key(path);
+-            if(!live.count(identity)||present.count(identity)){result.changed=true;continue;}
+-            live.erase(identity);keep.push_back(std::move(path));
+-        }
+-        fresh.ignored=std::move(keep);
+-    }else if(fresh.seeded||!fresh.ignored.empty()){
+-        fresh.seeded=false;fresh.ignored.clear();result.changed=true;
+-    }
+-    Collection* inbox=nullptr;
+-    if(fresh.enabled&&!fresh.collection.empty()){
+-        inbox=Find(next,fresh.collection);
+-        if(inbox&&inbox->desktopRole!=DesktopRole::None)inbox=nullptr;
+-        if(inbox&&!fresh.replacementCollection&&inbox->title!=NewEntriesTitle)inbox=nullptr;
+-        if(inbox){
+-            // An automatic reference whose desktop entry is gone goes with it.
+-            const auto before=inbox->items.size();
+-            inbox->items.erase(std::remove_if(inbox->items.begin(),inbox->items.end(),[&](const Item& item){
+-                return item.desktop&&!live.count(key(item.path));}),inbox->items.end());
+-            if(inbox->items.size()!=before)result.changed=true;
+-        }
+-    }
+     // Entries already shown in a custom collection stay there only.
+     std::set<std::string> custom;
+     for(const auto& collection:next.collections)if(collection.desktopRole==DesktopRole::None)
+@@ -224,41 +183,8 @@ DesktopSync SyncDesktop(State& state,const DesktopSnapshot& source,const TextKey
+         }
+         collection->items=std::move(keep);
+     }
+-    std::vector<DesktopEntry> arrived;
+-    for(const auto& [identity,entry]:live)if(!retained.count(identity)&&!custom.count(identity)&&movingKeys.insert(identity).second){
+-        if(collecting)arrived.push_back(*entry);
+-        else if(fresh.enabled&&!(entry->application?applications:files)){
+-            // Starting point, and its desktop tab was deleted: it stays out.
+-            fresh.ignored.push_back(entry->item.path);result.changed=true;
+-        }
+-        else moving.push_back(*entry);
+-    }
+-    if(fresh.enabled&&!fresh.seeded){fresh.seeded=true;result.changed=true;}
+-    if(!arrived.empty()){
+-        if(!inbox){
+-            if(next.collections.size()>=MaxCollections||!ValidId(newCollectionId)||Find(next,newCollectionId))result.limited=true;
+-            else{
+-                Collection collection;collection.id=newCollectionId;collection.title=NewEntriesFallbackTitle;
+-                collection.bounds=Bounds{0,0,NewCollectionDefaultWidth,NewCollectionDefaultHeight};
+-                if(const auto* desktop=Role(next,DesktopRole::Applications))
+-                    if(const auto* host=Host(next,desktop->id))collection.parent=host->id;
+-                next.collections.push_back(std::move(collection));
+-                // The vector may have moved.
+-                applications=Role(next,DesktopRole::Applications);files=Role(next,DesktopRole::Files);
+-                inbox=&next.collections.back();next.newEntries.collection=newCollectionId;next.newEntries.replacementCollection=true;
+-                SyncGroups(next);
+-            }
+-        }
+-        if(inbox){
+-            // A collection the user closed opens again for what is new.
+-            inbox->enabled=true;
+-            if(!inbox->parent.empty())if(auto* host=Find(next,inbox->parent);host&&host->id!=DefaultCollectionId)host->enabled=true;
+-        }
+-        if(inbox)for(auto& entry:arrived){
+-            entry.item.desktop=true;entry.item.name=DisplayName(entry.item.path,entry.item.kind);
+-            inbox->items.push_back(std::move(entry.item));result.changed=true;
+-        }
+-    }
++    for(const auto& [identity,entry]:live)if(!retained.count(identity)&&!custom.count(identity)&&movingKeys.insert(identity).second)
++        moving.push_back(*entry);
+     for(auto& entry:moving){
+         auto* target=entry.application?applications:files;const auto identity=key(entry.item.path);
+         if(!target)continue;  // That desktop tab was deleted by the user.
 diff --git a/native-rebuild/core/organizer/organizer_model.cpp b/native-rebuild/core/organizer/organizer_model.cpp
 index 9a3481a..0c503aa 100644
 --- a/native-rebuild/core/organizer/organizer_model.cpp
@@ -122,3 +309,24 @@ index 98df36c..a3b1f88 100644
      if ($LASTEXITCODE -ne 0) {
          Get-Content -LiteralPath $buildLog -Tail 50
          throw "Minimize animation $bits-bit build failed. Full log: $buildLog"
+diff --git a/native-rebuild/ui/organizer.js b/native-rebuild/ui/organizer.js
+index 0f13858..b64423b 100644
+--- a/native-rebuild/ui/organizer.js
++++ b/native-rebuild/ui/organizer.js
+@@ -47,14 +47,12 @@ export function organizerPage(state,tab='settings'){
+     `<div class="setting-row">${settingsRange('organizer-icon-scale',t('图标大小','Icon size'),p.iconScale??70,50,120,'%',disabled,'organizer','iconScale')}</div>`+
+     `<div class="setting-row">${settingsRange('organizer-icon-spacing',t('图标间距','Icon spacing'),p.iconSpacing??8,0,24,' px',disabled,'organizer','iconSpacing')}</div>`+
+     `<div class="setting-row"><label>${t('图标名称','Icon names')}</label>${toggle(p.showNames??true,t('图标名称','Icon names'),'organizer-show-names',disabled)}</div>`,t('图标','Icons'))+
+-    settingsGroup(
+-    `<div class="setting-row"><label>${t('自动收纳新图标','Collect new icons')}</label>${toggle(p.collectNew??true,t('自动收纳新图标','Collect new icons'),'organizer-collect-new',disabled)}</div>`,t('自动收纳','Automatic collection'))+
+     settingsReset('organizer-reset',disabled,{currentStyle:true}):
+     `<div class="settings-details"><h3>${t('功能说明','About this widget')}</h3>
+-      <p>${t('默认有「桌面」「文件」和「新增」三个标签，图标大小为 70%。个人桌面和公共桌面上的应用及其快捷方式会自动同步到「桌面」，其他项目会同步到「文件」。开启「自动收纳新图标」后，桌面上新出现的项目会自动收集到「新增」；关闭后不再自动收集到「新增」。','The organizer starts with Desktop, Files and New tabs and 70% icon size. Apps and app shortcuts from your personal and public desktops sync to Desktop. Other items sync to Files. When Collect new icons is enabled, new desktop items are collected in New. When it is disabled, new items are no longer collected there.')}</p>
++      <p>${t('默认有「桌面」和「文件」两个标签，图标大小为 70%。个人桌面和公共桌面上的应用及其快捷方式会自动同步到「桌面」，其他项目会同步到「文件」。','The organizer starts with Desktop and Files tabs and 70% icon size. Apps and app shortcuts from your personal and public desktops sync to Desktop. Other items sync to Files.')}</p>
+       <p>${t('可将文件或文件夹拖入收纳，拖动图标排序，双击打开。右键收纳空白处，选择「显示方式」可切换折叠或展开，也可选择列表或图标布局。两项选择分别保存。','Drag files or folders into the organizer, drag icons to reorder them, and double-click to open. Right-click an empty area and choose Display to collapse or expand the organizer or switch between list and icon layouts. Each choice is saved separately.')}</p>
+       <p>${t('右键图标打开 Windows 文件菜单。选中图标后按 Delete 键可将它移出收纳，保留原文件。','Right-click an icon to open the Windows file menu. Select an icon and press Delete to remove it from the organizer while keeping the original file.')}</p>
+-      <p>${t('整理好之后桌面上新出现的文件、文件夹和快捷方式，会放进一个名为「新增」的收纳。把图标移到别的收纳或移除后，不会再次出现。','Files, folders and shortcuts that appear on the desktop after it was organized go into a collection named 新增. An icon you move to another collection or remove does not come back.')}</p>
++      <p>${t('整理好之后桌面上新出现的文件、文件夹和快捷方式，会按类型自动同步到「桌面」或「文件」。把图标移到别的收纳或移除后，不会再次出现。','Files, folders and shortcuts that appear on the desktop after it was organized sync directly to Desktop or Files by type. An icon you move to another collection or remove does not come back.')}</p>
+     </div>`;
+   return settingsFrame({title:t('图标收纳','Icon organizer'),description,tab,body,status:organizerStatus(state),error:state.organizerStatus==='error',scope:'organizer'});
+ }
