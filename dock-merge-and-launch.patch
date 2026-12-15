@@ -620,11 +620,11 @@ index b685f13..ba571ce 100644
 +            {Kind::Launchpad, {}, "Launchpad", false},
 +            {Kind::Pinned, "C:/Apps/a.exe", "A", true, 0},
 +            {Kind::Pinned, "C:/Apps/b.exe", "B", false, 1}};
-+        std::vector<std::size_t> activated, launched;
++        std::vector<std::size_t> launchActivated, launchTriggered;
 +        DockWindowPorts launchPorts;
 +        launchPorts.slotsName = L"Local\\Lume.Dock.LaunchNew.test." + std::to_wstring(GetCurrentProcessId());
-+        launchPorts.activate = [&](std::size_t index) { activated.push_back(index); };
-+        launchPorts.launchNew = [&](std::size_t index) { launched.push_back(index); };
++        launchPorts.activate = [&](std::size_t index) { launchActivated.push_back(index); };
++        launchPorts.launchNew = [&](std::size_t index) { launchTriggered.push_back(index); };
 +        DockWindow launchDock(GetModuleHandleW(nullptr), launchPorts);
 +        Check(launchDock.Show(launchItems, false), "launch-new test Dock shows");
 +        Pump(400);
@@ -638,8 +638,8 @@ index b685f13..ba571ce 100644
 +        SendMessageW(launchDock.Handle(), WM_MBUTTONUP, 0, icon1);
 +        SendMessageW(launchDock.Handle(), WM_MBUTTONDOWN, MK_MBUTTON, icon1);
 +        SendMessageW(launchDock.Handle(), WM_MBUTTONUP, 0, icon2);
-+        Check(activated == std::vector<std::size_t>{1} &&
-+              launched == (std::vector<std::size_t>{1, 1}),
++        Check(launchActivated == std::vector<std::size_t>{1} &&
++              launchTriggered == (std::vector<std::size_t>{1, 1}),
 +              "left-click activates while Shift+left and matching middle-click invoke launchNew");
 +        launchDock.Stop();
 +    }
